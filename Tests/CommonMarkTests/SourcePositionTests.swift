@@ -9,18 +9,7 @@
 */
 
 import Testing
-@testable import CommonMark
-
-// DFS-collect each node's kind and source range. File-scope + `borrowing MarkdownNode` to satisfy the noncopyable-borrow rules (see code-conventions: bind docs to locals, use file-scope helpers).
-internal func dfsRanges(
-    _ node: borrowing MarkdownNode,
-    into out: inout [(kind: MarkdownNode.Kind, range: Range<MarkdownNode.SourcePosition>?)]
-) {
-    out.append((node.kind, node.sourceRange))
-    node.children.forEach { child in
-        dfsRanges(child, into: &out)
-    }
-}
+import CommonMark
 
 @Suite("Source positions - blocks")
 struct SourcePositionTests {
@@ -39,9 +28,9 @@ struct SourcePositionTests {
     }
 
     @Test("off by default - sourceRange is nil without .sourcePosition")
-    func offByDefault() throws {
+    func offByDefault() {
         let src = "# Hi\n\nHello\n"
-        try MarkdownDocument.withParsedDocument(src) { doc in
+        MarkdownDocument.withParsedDocument(src) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
         #expect(ranges.allSatisfy { $0.range == nil })
@@ -49,17 +38,17 @@ struct SourcePositionTests {
     }
 
     @Test("heading + paragraph start/end positions")
-    func headingParagraph() throws {
+    func headingParagraph() {
         // "# Hi" on line 1, blank line 2, "Hello world" on line 3.
         let src = "# Hi\n\nHello world\n"
-        try MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
+        MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
 
-        // MarkdownDocument spans the whole source: 1:1 .. just past "Hello world" (3:12).
+        // The document spans the whole source, through the final line ending.
         let docRange = ranges[0].range
         #expect(docRange?.lowerBound == Pos(line: 1, column: 1))
-        #expect(docRange?.upperBound == Pos(line: 3, column: 12))
+        #expect(docRange?.upperBound == Pos(line: 4, column: 1))
 
         let heading = range(in: ranges) { if case .heading = $0 { return true } else { return false } }
         #expect(heading?.lowerBound == Pos(line: 1, column: 1))
@@ -72,9 +61,9 @@ struct SourcePositionTests {
     }
 
     @Test("block quote start/end")
-    func blockQuote() throws {
+    func blockQuote() {
         let src = "> quote\n"
-        try MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
+        MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
         let bq = range(in: ranges) { $0 == .blockQuote }
@@ -84,9 +73,9 @@ struct SourcePositionTests {
     }
 
     @Test("list item start columns")
-    func listItems() throws {
+    func listItems() {
         let src = "- a\n- b\n"
-        try MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
+        MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
 
@@ -102,24 +91,99 @@ struct SourcePositionTests {
         }
     }
 
+    @Test("empty list item ends before a trailing whitespace-only line")
+    func emptyItemWhitespaceLine() {
+        #expect(TreeDump.dump("-\n\t", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-2:2
+              list bullet '-' tight @1:1-1:2
+                item @1:1-1:2
+
+            """)
+        #expect(TreeDump.dump("-\n\t\t", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-2:3
+              list bullet '-' tight @1:1-1:2
+                item @1:1-1:2
+
+            """)
+        #expect(TreeDump.dump("-\n ", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-2:2
+              list bullet '-' tight @1:1-1:2
+                item @1:1-1:2
+
+            """)
+    }
+
+    @Test("list item whose paragraph held only a definition ends at the definition, before a trailing whitespace-only line")
+    func definitionItemWhitespaceLine() {
+        #expect(TreeDump.dump("- [a]: b\n\t", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-2:2
+              list bullet '-' tight @1:1-1:9
+                item @1:1-1:9
+
+            """)
+        #expect(TreeDump.dump("- [a]: b\n ", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-2:2
+              list bullet '-' tight @1:1-1:9
+                item @1:1-1:9
+
+            """)
+    }
+
+    @Test("nested list items end at their last content byte, before a following blank line")
+    func nestedEmptyItemBlankLineExtent() {
+        // `- -` is an outer item (content column 3) holding an empty inner item (content column 5).
+        // Two spaces reach only the outer item's content column.
+        #expect(TreeDump.dump("- -\n  \n", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-3:1
+              list bullet '-' tight @1:1-1:4
+                item @1:1-1:4
+                  list bullet '-' tight @1:3-1:4
+                    item @1:3-1:4
+
+            """)
+
+        // Four spaces reach the inner item's content column, but the inner item is empty.
+        #expect(TreeDump.dump("- -\n    \n", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-3:1
+              list bullet '-' tight @1:1-1:4
+                item @1:1-1:4
+                  list bullet '-' tight @1:3-1:4
+                    item @1:3-1:4
+
+            """)
+
+        // Distinct bullets nest three items rather than form a thematic break. Five spaces reach the
+        // middle item's content column but not the empty innermost item's (7).
+        #expect(TreeDump.dump("- + *\n     \n", options: .sourcePosition, sourceRanges: true) == """
+            document @1:1-3:1
+              list bullet '-' tight @1:1-1:6
+                item @1:1-1:6
+                  list bullet '+' tight @1:3-1:6
+                    item @1:3-1:6
+                      list bullet '*' tight @1:5-1:6
+                        item @1:5-1:6
+
+            """)
+    }
+
     @Test("columns are 1-based UTF-8 byte offsets (non-ASCII)")
-    func byteColumns() throws {
+    func byteColumns() {
         // "aé b": a(1 byte) é(2 bytes) space(1) b(1) = 5 bytes.
         let src = "aé b\n"
-        try MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
+        MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
         let para = range(in: ranges) { $0 == .paragraph }
         #expect(para?.lowerBound == Pos(line: 1, column: 1))
         // End column counts bytes, not characters: utf8.count (5) + 1 for the half-open upper bound.
-        #expect(para?.upperBound == Pos(line: 1, column: "aé b".utf8.count + 1))
+        #expect(para?.upperBound == Pos(line: 1, column: 6))
         }
     }
 
     @Test("indented code block start column accounts for indentation")
-    func indentedCodeStart() throws {
+    func indentedCodeStart() {
         let src = "    code\n"
-        try MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
+        MarkdownDocument.withParsedDocument(src, options: .sourcePosition) { doc in
         var ranges: [(kind: MarkdownNode.Kind, range: Range<Pos>?)] = []
         dfsRanges(doc.root, into: &ranges)
         let code = range(in: ranges) { if case .codeBlock = $0 { return true } else { return false } }

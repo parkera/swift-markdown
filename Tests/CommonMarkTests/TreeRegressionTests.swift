@@ -1,0 +1,82 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import CommonMark
+import Foundation
+import Testing
+
+@Suite("Tree regressions")
+struct TreeRegressionTests {
+
+    static let corpusDir: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("TreeRegressions")
+
+    static let corpus: [String] = {
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: corpusDir, includingPropertiesForKeys: nil
+        ) else {
+            fatalError("Failed to enumerate TreeRegressions corpus at \(corpusDir.path)")
+        }
+        return contents.filter { $0.pathExtension == "input" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .sorted()
+    }()
+
+    static func splitInput(_ bytes: [UInt8]) -> (markdown: String, options: MarkdownDocument.ParseOptions)? {
+        guard let optionBits = bytes.last else { return nil }
+        let markdown = String(decoding: bytes.dropLast(), as: UTF8.self)
+        var options: MarkdownDocument.ParseOptions = [
+            .tables, .strikethrough, .tasklist, .tableSpans, .attributes, .sourcePosition,
+        ]
+        if optionBits & 0b0000_0100 == 0 {
+            options.insert(.smart)
+        }
+        if optionBits & 0b0010_0000 != 0 {
+            options.insert(optionBits & 0b0001_0000 != 0 ? .preserveWhitespace : .inlineOnly)
+        }
+        if optionBits & 0b0100_0000 != 0 {
+            options.insert(.gfmAutolink)
+        }
+        if optionBits & 0b1000_0000 != 0 {
+            options.insert(.footnotes)
+        }
+        return (markdown, options)
+    }
+
+    // A `@Test(arguments:)` over an empty collection runs zero cases and reports success, so this pins the number of
+    // pairs.
+    @Test
+    func corpusHasEveryPair() {
+        #expect(Self.corpus.count == 118, "unexpected pair count in \(Self.corpusDir.path)")
+    }
+
+    @Test(arguments: corpus)
+    func treeRegression(_ name: String) throws {
+        let bytes = [UInt8](try Data(contentsOf: Self.corpusDir.appendingPathComponent("\(name).input")))
+        let expected = try String(
+            contentsOf: Self.corpusDir.appendingPathComponent("\(name).expected"), encoding: .utf8)
+
+        let (markdown, options) = try #require(Self.splitInput(bytes), "\(name): empty input")
+        let actual = TreeDump.dump(markdown, options: options, sourceRanges: true)
+
+        #expect(actual == expected, """
+            tree differs for \(name)
+
+            input:    \(markdown.debugDescription) options=0x\(String(options.rawValue, radix: 16))
+
+            expected:
+            \(expected)
+
+            got:
+            \(actual)
+            """)
+    }
+}

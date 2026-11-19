@@ -1,0 +1,4 @@
+Document @1:1-4:10
+└─ Paragraph @4:1-4:10
+   └─ InlineAttributes @4:1-4:10 attributes: `attrs`
+      └─ Text @4:3-4:4 "t"

@@ -1,0 +1,157 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Testing
+import CommonMark
+
+// A tab that a container's prefix consumes only part of leaves its remaining columns as spaces (Tabs), which an HTML
+// block keeps as content.
+@Suite("An HTML block that begins with a split tab's columns starts at the tab")
+struct HTMLBlockSplitTabStartTests {
+
+    static let cases: [TreeDumpCase] = [
+        TreeDumpCase(
+            "block quote, type 6, first line",
+            ">\t<div>\n",
+            """
+            document @1:1-2:1
+              block_quote @1:1-1:8
+                html_block "  <div>\\n" @1:2-1:8
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, type 6, interrupting a paragraph",
+            "> a\n>\t<div>\n",
+            """
+            document @1:1-3:1
+              block_quote @1:1-2:8
+                paragraph @1:3-1:4
+                  text "a" @1:3-1:4
+                html_block "  <div>\\n" @2:2-2:8
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, type 7, after a blank line",
+            ">\n>\t<a>\n",
+            """
+            document @1:1-3:1
+              block_quote @1:1-2:6
+                html_block "  <a>\\n" @2:2-2:6
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, type 2, ending on its first line",
+            ">\t<!-- x -->\n> x\n",
+            """
+            document @1:1-3:1
+              block_quote @1:1-2:4
+                html_block "  <!-- x -->\\n" @1:2-1:13
+                paragraph @2:3-2:4
+                  text "x" @2:3-2:4
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, type 1, open at the end of the document",
+            ">\t<pre>\n> x\n",
+            """
+            document @1:1-3:1
+              block_quote @1:1-2:4
+                html_block "  <pre>\\nx\\n" @1:2-2:4
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote in a block quote, type 6",
+            ">>\t<div>\n",
+            """
+            document @1:1-2:1
+              block_quote @1:1-1:9
+                block_quote @1:2-1:9
+                  html_block " <div>\\n" @1:3-1:9
+
+            """
+        ),
+        TreeDumpCase(
+            "bullet item content column, type 6",
+            "- a\n\n \t<div>\n",
+            """
+            document @1:1-4:1
+              list bullet '-' loose @1:1-3:8
+                item @1:1-3:8
+                  paragraph @1:3-1:4
+                    text "a" @1:3-1:4
+                  html_block "  <div>\\n" @3:2-3:8
+
+            """
+        ),
+        TreeDumpCase(
+            "ordered item content column, type 6",
+            "1. a\n\n\t<div>\n",
+            """
+            document @1:1-4:1
+              list ordered start=1 delim=period loose @1:1-3:7
+                item @1:1-3:7
+                  paragraph @1:4-1:5
+                    text "a" @1:4-1:5
+                  html_block " <div>\\n" @3:1-3:7
+
+            """
+        ),
+        TreeDumpCase(
+            "footnote definition content column in a block quote, type 6",
+            "[^a]\n\n> [^a]: x\n>\n>    \t<div>\n",
+            """
+            document @1:1-6:1
+              paragraph @1:1-1:5
+                footnote_reference "1" @1:1-1:5
+              block_quote @3:1-5:12
+              footnote_definition "a" @3:3-5:12
+                paragraph @3:9-3:10
+                  text "x" @3:9-3:10
+                html_block "  <div>\\n" @5:6-5:12
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote after a list item, type 4",
+            "- ```\n>\t<!AD\n",
+            """
+            document @1:1-3:1
+              list bullet '-' tight @1:1-1:6
+                item @1:1-1:6
+                  code_block "" "" @1:3-1:6
+              block_quote @2:1-2:7
+                html_block "  <!AD\\n" @2:2-2:7
+
+            """
+        ),
+        TreeDumpCase(
+            "a tab that stands for one column after a block quote marker in a list item",
+            "- >\t<div>\n",
+            """
+            document @1:1-2:1
+              list bullet '-' tight @1:1-1:10
+                item @1:1-1:10
+                  block_quote @1:3-1:10
+                    html_block "<div>\\n" @1:5-1:10
+
+            """
+        ),
+    ]
+
+    @Test(arguments: cases)
+    func tree(_ c: TreeDumpCase) {
+        #expect(TreeDump.dump(c.source, options: [.sourcePosition, .footnotes], sourceRanges: true) == c.expected)
+    }
+}

@@ -14,7 +14,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
-@testable import CommonMark
+import CommonMark
 
 internal struct SpecExample: Sendable {
     var section: String
@@ -25,6 +25,13 @@ internal struct SpecExample: Sendable {
 }
 
 internal enum SpecParser {
+    internal static func loadSpec() throws -> [SpecExample] {
+        let here = URL(fileURLWithPath: #filePath)
+        let resource = here.deletingLastPathComponent().appendingPathComponent("spec.txt")
+        let text = try String(contentsOf: resource, encoding: .utf8)
+        return parse(text)
+    }
+
     internal static func parse(_ text: String) -> [SpecExample] {
         var examples: [SpecExample] = []
         var section = ""
@@ -84,14 +91,7 @@ internal enum SpecParser {
 @Suite("Spec parity")
 struct SpecParityTests {
 
-    private static func loadSpec() throws -> [SpecExample] {
-        let here = URL(fileURLWithPath: #filePath)
-        let resource = here.deletingLastPathComponent().appendingPathComponent("spec.txt")
-        let text = try String(contentsOf: resource, encoding: .utf8)
-        return SpecParser.parse(text)
-    }
-
-    /// Map a per-example extension annotation (e.g. `autolink`, `table`, `strikethrough`, `tagfilter`) to the corresponding `MarkdownDocument.ParseOptions` bits. Tasklist + footnotes aren't called out in the spec, so we include them implicitly when any extension is set - they don't otherwise interfere.
+    /// Map a per-example extension annotation (e.g. `autolink`, `table`, `strikethrough`, `tagfilter`) to the corresponding `MarkdownDocument.ParseOptions` bits.
     private static func options(forExtensions extensions: [String]) -> MarkdownDocument.ParseOptions {
         var opts: MarkdownDocument.ParseOptions = []
         for ext in extensions {
@@ -108,19 +108,18 @@ struct SpecParityTests {
         return opts
     }
 
-    @Test("test all spec examples")
-    func testAll() throws {
-        let examples = try Self.loadSpec()
-        // Make sure we've got enough test data here
-        #expect(examples.count > 600)
+    @Test("every spec example renders its expected HTML")
+    func allExamples() throws {
+        let examples = try SpecParser.loadSpec()
+        #expect(examples.count == 672)
         for ex in examples {
             let source = ex.markdown
-            try MarkdownDocument.withParsedDocument(source, options: Self.options(forExtensions: ex.extensions)) { doc in
+            MarkdownDocument.withParsedDocument(source, options: Self.options(forExtensions: ex.extensions)) { doc in
             let actual = HTMLRenderer.render(doc, tagfilter: ex.extensions.contains("tagfilter"))
             if actual != ex.expectedHTML {
-                var debugOutput = "=== #\(ex.number) [\(ex.section)] ==="
-                debugOutput += "input:    \(ex.markdown.debugDescription)"
-                debugOutput += "expected: \(ex.expectedHTML.debugDescription)"
+                var debugOutput = "=== #\(ex.number) [\(ex.section)] ===\n"
+                debugOutput += "input:    \(ex.markdown.debugDescription)\n"
+                debugOutput += "expected: \(ex.expectedHTML.debugDescription)\n"
                 debugOutput += "got:      \(actual.debugDescription)"
                 #expect(actual == ex.expectedHTML, Comment(rawValue: debugOutput))
             }

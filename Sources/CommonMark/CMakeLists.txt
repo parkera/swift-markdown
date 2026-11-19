@@ -11,6 +11,7 @@ add_library(CommonMark
   Internal/Arena/Chunk.swift
   Internal/Arena/DocumentStorage.swift
   Internal/Arena/NodeImplementation.swift
+  Internal/Arena/OutputValidation.swift
   Internal/Arena/Segment.swift
   Internal/Arena/StorageView.swift
   Internal/Parser/ASCIIByte.swift
@@ -25,6 +26,7 @@ add_library(CommonMark
   Public/MarkdownDocument.swift
   Public/MarkdownNode.swift
   Public/NodeContent.swift
+  Public/ParseLimits.swift
   Public/ParseOptions.swift)
 
 target_compile_options(CommonMark PRIVATE
@@ -32,6 +34,7 @@ target_compile_options(CommonMark PRIVATE
   "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-enable-upcoming-feature ApproachableConcurrency>"
   "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-enable-experimental-feature LifetimeDependence>"
   "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-enable-experimental-feature Lifetimes>"
+  "$<$<COMPILE_LANGUAGE:Swift>:-strict-memory-safety>"
   "$<$<COMPILE_LANGUAGE:Swift>:-enable-library-evolution>")
 
 # `_SM_BASIC_CONTAINERS` is set by the root CMakeLists to whichever swift-collections target name is available (namespaced `SwiftCollections::BasicContainers` from find_package, or the plain `BasicContainers` from a source build).

@@ -152,7 +152,7 @@ extension MarkdownNode {
 
         /// The number of segments (`0` for empty content; `1` for the common single-range case).
         public var count: Int {
-            Int(_ref.count)
+            _ref.count
         }
 
         /// A Boolean value that indicates whether there is no content.
@@ -162,7 +162,7 @@ extension MarkdownNode {
 
         /// The total byte length across all segments.
         public var byteCount: Int {
-            Int(_ref.totalLength)
+            _ref.totalLength
         }
 
         /// Calls `body` with each segment, in order.
@@ -172,8 +172,8 @@ extension MarkdownNode {
         /// - Parameter body: A closure that receives each segment.
         @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
         public borrowing func forEach<E: Swift.Error>(_ body: (borrowing UTF8Span) throws(E) -> Void) throws(E) {
-            for i in 0..<Int(_ref.count) {
-                let segment = _view.segments[Int(_ref.first) + i]
+            for i in 0..<_ref.count {
+                let segment = _view.segments[_ref.first + i]
                 try body(_view.utf8Span(of: segment))
             }
         }
@@ -199,8 +199,6 @@ extension MarkdownNode {
         case codeBlock(CodeBlockInfo)
         /// A block of raw HTML.
         case htmlBlock
-        /// A custom block. Reserved; not produced by the parser.
-        case customBlock
         /// A paragraph of inline content.
         case paragraph
         /// A heading. `level` is the heading level, `1` through `6`.
@@ -208,6 +206,8 @@ extension MarkdownNode {
         /// A thematic break (a horizontal rule, such as `---`).
         case thematicBreak
         /// A footnote definition (`[^label]: …`), produced when parsing with `MarkdownDocument.ParseOptions.footnotes`.
+        ///
+        /// Footnote definitions are children of the document, after its other blocks, in the order their labels are first referenced. A definition whose label no reference uses is dropped, as is any later definition of the same label. A reference inside a dropped definition counts as a use, so the definition it names is kept.
         case footnoteDefinition
         /// A GFM table, produced when parsing with `MarkdownDocument.ParseOptions.tables`.
         case table
@@ -215,7 +215,9 @@ extension MarkdownNode {
         case tableRow(isHeader: Bool)
         /// A table cell, carrying its column `alignment` and the number of `columns` and `rows` it spans.
         ///
-        /// `columns` and `rows` are both `1` for an ordinary cell. Values other than `1` only arise when the document was parsed with `MarkdownDocument.ParseOptions.tableSpans` (and, for the `"` rowspan marker, `.tableRowspanDitto`): a cell that *begins* a span reports the span size (`2`, `3`, …), while a *filler* cell that merely continues a neighbour's span reports `0`.
+        /// Both are `1` for an ordinary cell. With `MarkdownDocument.ParseOptions.tableSpans`:
+        /// - An empty cell, with nothing between its pipes (`||`) or alone in a row of only padding, reports `columns: 0` and adds one to the `columns` of the nearest non-empty cell to its left, if there is one. Empty cells past the table's last column count too, though the row doesn't hold them.
+        /// - A cell holding only the rowspan marker, `^` (`"` with `.tableRowspanDitto`), reports `rows: 0` and adds one to the `rows` of the nearest non-marker cell above it, and its text is dropped. A marker cell with no such cell above it, such as one in the header row, keeps its text.
         case tableCell(alignment: TableAlignment, columns: Int, rows: Int)
 
         // Inline kinds
@@ -224,14 +226,12 @@ extension MarkdownNode {
         case text
         /// A soft line break (a newline within a paragraph that renders as a space).
         case softBreak
-        /// A hard line break (a line ending with two or more spaces or a backslash).
+        /// A hard line break (a line ending after a backslash, or, without `.inlineOnly`, after two or more spaces).
         case lineBreak
-        /// Inline code span. `backtickCount` is the number of backticks in the opening/closing delimiter run (`1` for `` `x` ``, `2` for ``` ``x`` ```, …). Use it to distinguish multi-backtick spans and to widen the span's source range over its delimiters.
+        /// Inline code span. `backtickCount` is the number of backticks in the opening/closing delimiter run (`1` for `` `x` ``, `2` for ``` ``x`` ```, …).
         case codeInline(backtickCount: Int)
         /// An inline span of raw HTML.
         case htmlInline
-        /// A custom inline element. Reserved; not produced by the parser.
-        case customInline
         /// Emphasized text (`*text*` or `_text_`), typically rendered italic.
         case emphasis
         /// Strongly emphasized text (`**text**` or `__text__`), typically rendered bold.
@@ -240,18 +240,18 @@ extension MarkdownNode {
         case link
         /// An image. The source URL and title are available through the node's content.
         case image
-        /// A footnote reference (`[^label]`). `index` is the 1-based number assigned to the label in order of first reference - the first distinct label is `1`, the next `2`, and repeated references to the same label reuse its number. Produced when parsing with `MarkdownDocument.ParseOptions.footnotes`.
+        /// A footnote reference (`[^label]`). `index` is the 1-based number assigned to the label in order of first reference - the first distinct label is `1`, the next `2`, and repeated references to the same label reuse its number. Produced when parsing with `MarkdownDocument.ParseOptions.footnotes`. A reference inside a dropped footnote definition takes part in the numbering, so a kept definition can have an index whose first reference is not in the tree.
         case footnoteReference(index: Int)
         /// Struck-through text (`~text~` or `~~text~~`), produced when parsing with `MarkdownDocument.ParseOptions.strikethrough`.
         case strikethrough
-        /// An extended-attribute span (`^[…]`). The raw attribute string is available through the node's content.
+        /// An extended-attribute span (`^[…]`). The raw attribute string is available through the node's content. Produced when parsing with `MarkdownDocument.ParseOptions.attributes`.
         case attribute
         
         /// A Boolean value that indicates whether this is a block-level kind.
         public var isBlock: Bool {
             switch self {
             case .document, .blockQuote, .list, .item, .codeBlock, .htmlBlock,
-                 .customBlock, .paragraph, .heading, .thematicBreak,
+                 .paragraph, .heading, .thematicBreak,
                  .footnoteDefinition, .table, .tableRow, .tableCell:
                 return true
             default:
@@ -285,6 +285,27 @@ extension MarkdownNode {
         /// `true` for any `.list`, ignoring its `ListInfo`.
         internal var isList: Bool {
             if case .list = self {
+                return true
+            }
+            return false
+        }
+
+        internal var isParagraph: Bool {
+            if case .paragraph = self {
+                return true
+            }
+            return false
+        }
+
+        internal var isHTMLBlock: Bool {
+            if case .htmlBlock = self {
+                return true
+            }
+            return false
+        }
+
+        internal var isText: Bool {
+            if case .text = self {
                 return true
             }
             return false
@@ -382,11 +403,11 @@ extension MarkdownNode {
 }
 
 extension MarkdownNode {
-    /// A 1-based position in the source: `line` counts from 1, `column` is the 1-based UTF-8 **byte** offset within that line (so a leading multi-byte scalar advances the column by its byte count, matching cmark's convention).
+    /// A 1-based position in the source: `line` counts from 1, `column` is the 1-based UTF-8 **byte** offset within that line (so a leading multi-byte scalar advances the column by its byte count).
     public struct SourcePosition: Comparable, Hashable, Sendable {
         /// The 1-based line number.
         public var line: Int
-        /// The 1-based UTF-8 byte offset within the line.
+        /// The 1-based UTF-8 byte offset within the line; line 1 includes a leading byte order mark.
         public var column: Int
 
         /// Creates a source position.
@@ -409,7 +430,11 @@ extension MarkdownNode {
 extension MarkdownNode {
     /// The node's source position range, or `nil` if the document was parsed without `.sourcePosition` or this node carries no tracked position.
     ///
-    /// `lowerBound` is the position of the node's first content byte. `upperBound` is the position just past its last content byte (half-open) - i.e. the column equals the last byte's 1-based column **plus one**. (cmark reports an inclusive end column; a client wanting cmark's raw number subtracts one from `upperBound.column`.)
+    /// `lowerBound` is the position of the node's first content byte. `upperBound` is the position just past its last content byte (half-open) - i.e. the column equals the last byte's 1-based column **plus one**.
+    ///
+    /// The node's own syntax counts as content: a list item's marker and checkbox, a block quote's marker, a footnote definition's `[^label]:`, a code block's fences, an ATX heading's `#`s, a setext heading's underline, a code span's backticks, emphasis and strikethrough delimiters, a link's or image's brackets with its destination and title, an autolink's `<` and `>`, a table's delimiter row, and a table row's leading and closing pipes. Whitespace, line endings, blank lines, table cell padding and the pipes between cells never begin or end a node's range unless they are part of its content, such as whitespace in a code block's text. The line ending that ends a node's last line is outside it, even where the node's text holds it. A container's range also covers any link reference, attribute or footnote definition in it, including a footnote definition that moves to the end of the document. Soft and hard line breaks, cells inserted into a body row that has fewer cells than the header row, and the document of empty input have no range. Any other node with no content bytes, such as an empty table cell, has an empty range at its start.
+    ///
+    /// The document's range covers the whole input, any byte order mark included.
     public var sourceRange: Range<SourcePosition>? {
         _view.sourceRange(of: _index)
     }

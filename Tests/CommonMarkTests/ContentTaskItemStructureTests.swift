@@ -1,0 +1,152 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Testing
+import CommonMark
+
+@Suite("Task list items with content")
+struct ContentTaskItemStructureTests {
+
+    @Test("a top-level task list item is recognized and its checkbox is not text")
+    func topLevelContentTaskRecognized() {
+        #expect(TreeDump.dump("- [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                tasklist unchecked
+                  paragraph
+                    text "x"
+
+            """)
+    }
+
+    @Test("an indented top-level task list item is recognized")
+    func indentedTopLevelContentTaskRecognized() {
+        #expect(TreeDump.dump("   - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                tasklist unchecked
+                  paragraph
+                    text "x"
+
+            """)
+    }
+
+    @Test("a checked top-level task list item is recognized")
+    func topLevelCheckedContentTaskRecognized() {
+        #expect(TreeDump.dump("- [x] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                tasklist checked
+                  paragraph
+                    text "x"
+
+            """)
+    }
+
+    @Test("a top-level task list item whose checkbox is followed by a tab is recognized")
+    func topLevelTabSeparatorContentTaskRecognized() {
+        #expect(TreeDump.dump("- [ ]\tx", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                tasklist unchecked
+                  paragraph
+                    text "x"
+
+            """)
+    }
+
+    @Test("task list item in a block quote is recognized")
+    func blockQuotedContentTaskRecognized() {
+        #expect(TreeDump.dump("> - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              block_quote
+                list bullet '-' tight
+                  tasklist unchecked
+                    paragraph
+                      text "x"
+
+            """)
+    }
+
+    @Test("task list item sharing its line with an outer list marker is recognized")
+    func nestedContentTaskRecognized() {
+        #expect(TreeDump.dump("- - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                item
+                  list bullet '-' tight
+                    tasklist unchecked
+                      paragraph
+                        text "x"
+
+            """)
+    }
+
+    @Test("task list item nested three deep is recognized")
+    func threeDeepNestedContentTaskRecognized() {
+        #expect(TreeDump.dump("- - - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                item
+                  list bullet '-' tight
+                    item
+                      list bullet '-' tight
+                        tasklist unchecked
+                          paragraph
+                            text "x"
+
+            """)
+    }
+
+    @Test("task list item in a block quote in a list item is recognized")
+    func taskInBlockQuoteInListRecognized() {
+        #expect(TreeDump.dump("- > - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                item
+                  block_quote
+                    list bullet '-' tight
+                      tasklist unchecked
+                        paragraph
+                          text "x"
+
+            """)
+    }
+
+    @Test("task list item nested in an ordered list item is recognized")
+    func orderedNestedContentTaskRecognized() {
+        #expect(TreeDump.dump("1. - [ ] x", options: [.tasklist, .sourcePosition]) == """
+            document
+              list ordered start=1 delim=period tight
+                item
+                  list bullet '-' tight
+                    tasklist unchecked
+                      paragraph
+                        text "x"
+
+            """)
+    }
+
+    @Test("task list item in a sublist on its own line is recognized")
+    func sublistItemOnOwnLineIsRecognized() {
+        #expect(TreeDump.dump("- a\n  - [ ] b", options: [.tasklist, .sourcePosition]) == """
+            document
+              list bullet '-' tight
+                item
+                  paragraph
+                    text "a"
+                  list bullet '-' tight
+                    tasklist unchecked
+                      paragraph
+                        text "b"
+
+            """)
+    }
+}

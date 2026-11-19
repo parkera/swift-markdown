@@ -50,6 +50,7 @@ let package = Package(
                 "CMakeLists.txt"
             ],
             swiftSettings: commonMarkSwiftSettings + [
+                .strictMemorySafety(),
                 // Built with library evolution so a separate package does not see the BasicContainers dependency.
                 .unsafeFlags(["-enable-library-evolution"]),
             ]
@@ -57,12 +58,16 @@ let package = Package(
         .testTarget(
             name: "MarkdownTests",
             dependencies: ["Markdown"],
-            resources: [.process("Visitors/Everything.md")]),
+            resources: [
+                .process("Visitors/Everything.md"),
+                .copy("DocumentRegressions"),
+            ]),
         .testTarget(
             name: "CommonMarkTests",
             dependencies: ["CommonMark"],
             resources: [
                 .copy("spec.txt"),
+                .copy("TreeRegressions"),
             ],
             swiftSettings: commonMarkSwiftSettings
         ),

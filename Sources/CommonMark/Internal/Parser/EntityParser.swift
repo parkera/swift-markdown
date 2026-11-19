@@ -10,15 +10,15 @@
 
 /// A fixed 8-byte inline buffer.
 ///
-/// A value generic like `InlineArray<8, UInt8>` requires the anyAppleOS 26 runtime; this is a plain homogeneous tuple with unsafe-byte indexing, so it back-deploys and still stack-allocates. Indices are `0..<8`.
+/// Indices are `0..<8`.
 internal struct Bytes8 {
-    private var storage: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0, 0, 0, 0, 0, 0, 0, 0)
+    private var storage = SIMD8<UInt8>()
 
     internal init() {}
 
     internal subscript(_ i: Int) -> UInt8 {
-        get { withUnsafeBytes(of: storage) { $0[i] } }
-        set { withUnsafeMutableBytes(of: &storage) { $0[i] = newValue } }
+        get { storage[i] }
+        set { storage[i] = newValue }
     }
 }
 
@@ -34,21 +34,21 @@ internal enum EntityParser {
 
     /// Try to match an HTML entity beginning at `start` (which points at `&`).
     ///
-    /// Returns the decoded codepoints and the offset just past the trailing `;`. CommonMark 0.31 §6.5.
-    internal static func matchEntity(start: Int, end: Int, source: Span<UInt8>) -> EntityMatch? {
+    /// Returns the decoded codepoints and the offset just past the trailing `;`.
+    internal static func matchEntity(start: Int, end: Int, source: Span<UInt8>, maxDecimalDigits: Int, maxHexadecimalDigits: Int) -> EntityMatch? {
         let after = start + 1
         if after >= end {
             return nil
         }
         let next = source[after]
         if next == UInt8(ascii: "#") {
-            return matchNumericEntity(start: start, end: end, source: source)
+            return matchNumericEntity(start: start, end: end, source: source, maxDecimalDigits: maxDecimalDigits, maxHexadecimalDigits: maxHexadecimalDigits)
         }
         return matchNamedEntity(start: start, end: end, source: source)
     }
 
-    /// Match `&#NNN;` (decimal, 1–7 digits) or `&#xHHH;` / `&#XHHH;` (hex, 1–6 digits).
-    private static func matchNumericEntity(start: Int, end: Int, source: Span<UInt8>) -> EntityMatch? {
+    /// Match `&#NNN;` (decimal, 1–`maxDecimalDigits` digits) or `&#xHHH;` / `&#XHHH;` (hex, 1–`maxHexadecimalDigits` digits).
+    private static func matchNumericEntity(start: Int, end: Int, source: Span<UInt8>, maxDecimalDigits: Int, maxHexadecimalDigits: Int) -> EntityMatch? {
         var i = start + 2 // past `&#`
         if i >= end {
             return nil
@@ -61,7 +61,7 @@ internal enum EntityParser {
         }
         var n: UInt32 = 0
         var digits = 0
-        let maxDigits = hex ? 6 : 7
+        let maxDigits = hex ? maxHexadecimalDigits : maxDecimalDigits
         while i < end {
             let b = source[i]
             let value: UInt32
@@ -74,7 +74,8 @@ internal enum EntityParser {
             } else {
                 break
             }
-            n = n * (hex ? 16 : 10) + value
+            // Every value past U+10FFFF decodes alike, so saturating there keeps any number of digits from overflowing.
+            n = min(n * (hex ? 16 : 10) + value, 0x110000)
             digits += 1
             if digits > maxDigits {
                 return nil
@@ -157,13 +158,11 @@ internal enum EntityParser {
     ///
     /// Returns negative if the table entry is less, 0 if equal, positive otherwise.
     private static func compareEntityName(index: Int, range: Range<Int>, source: Span<UInt8>) -> Int {
-        let name = HTMLEntities.entityNames[index]
-        let nameLen = name.utf8CodeUnitCount
-        let namePtr = name.utf8Start
+        let name = HTMLEntities.entityNames[index].utf8
+        let nameLen = name.count
         let inputLen = range.upperBound - range.lowerBound
         let minLen = nameLen < inputLen ? nameLen : inputLen
-        for k in 0..<minLen {
-            let a = namePtr[k]
+        for (k, a) in name.prefix(minLen).enumerated() {
             let b = source[range.lowerBound + k]
             if a != b {
                 return Int(a) - Int(b)
@@ -195,79 +194,5 @@ internal enum EntityParser {
         bytes[2] = UInt8(0x80 | ((cp >> 6) & 0x3F))
         bytes[3] = UInt8(0x80 | (cp & 0x3F))
         return (bytes, 4)
-    }
-    
-    // MARK: URL Escaping
-    
-    private static func urlChunkHasEscape(_ chunk: Chunk, source: Span<UInt8>) -> Bool {
-        if chunk.isEmpty {
-            return false
-        }
-        let endOff = chunk.offset + chunk.length
-        // Quick scan: any backslash-escape sequences or entity references?
-        var i = chunk.offset
-        while i < endOff {
-            let b = source[i]
-            if b == UInt8(ascii: "\\") && i + 1 < endOff {
-                let next = source[i + 1]
-                if next.isASCIIPunct {
-                    return true
-                }
-            }
-            if b == UInt8(ascii: "&") {
-                return true
-            }
-            i += 1
-        }
-        
-        return false
-    }
-    
-    private static func escapedURLChunkBytes(_ chunk: Chunk, source: Span<UInt8>, into storage: inout DocumentStorage) -> Chunk {
-        // Materialize escaped form into storage.strings.
-        let endOff = chunk.offset + chunk.length
-        let outOffset = storage.strings.count
-        var i = chunk.offset
-        while i < endOff {
-            let b = source[i]
-            if b == UInt8(ascii: "\\"), i + 1 < endOff {
-                let next = source[i + 1]
-                if next.isASCIIPunct {
-                    storage.strings.append(next)
-                    i += 2
-                    continue
-                }
-            }
-            if b == UInt8(ascii: "&"),
-               let entity = matchEntity(
-                   start: i,
-                   end: endOff,
-                   source: source
-               ) {
-                for k in 0..<entity.count {
-                    storage.strings.append(entity.bytes[k])
-                }
-                i = entity.afterSemi
-                continue
-            }
-            storage.strings.append(b)
-            i += 1
-        }
-        return Chunk(
-            offset: outOffset,
-            length: storage.strings.count - outOffset,
-            inSource: false
-        )
-    }
-    
-    /// If `chunk` contains any backslash escapes (`\<ASCII punct>`), materialize a clean copy into `storage.strings` with the escapes processed.
-    ///
-    /// Returns the original chunk untouched if no escapes are present. Used for inline-link / inline-image URLs and titles so that downstream rendering doesn't have to re-process them. Autolink URLs go through `emitAutolink` and are kept literal.
-    internal static func unescapeURLChunk(_ chunk: Chunk, source: Span<UInt8>, into storage: inout DocumentStorage) -> Chunk {
-        guard urlChunkHasEscape(chunk, source: source) else {
-            return chunk
-        }
-        
-        return escapedURLChunkBytes(chunk, source: source, into: &storage)
     }
 }

@@ -651,7 +651,7 @@ class MarkupFormatterSimpleRoundTripTests: XCTestCase {
         checkRoundTrip(for: Document(Paragraph(Text("OK"))))
         checkRoundTrip(for: Document(Paragraph(Emphasis(Strong(Text("emphasized and strong"))))))
         checkRoundTrip(for: Document(Paragraph(InlineCode("foo"))))
-        // According to cmark, ***...*** is always Emphasis(Strong(...)).
+        // ***...*** is always Emphasis(Strong(...)).
     }
 
     func testRoundTripBlockQuote() {

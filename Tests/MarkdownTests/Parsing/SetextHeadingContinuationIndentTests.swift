@@ -1,0 +1,74 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Markdown
+import XCTest
+
+class SetextHeadingContinuationIndentTests: XCTestCase {
+    private func tree(_ markdown: String) -> String {
+        Document(parsing: markdown).debugDescription(options: [])
+    }
+
+    private static func quotedHeading(level: Int = 1, _ children: String) -> String {
+        "Document\n└─ BlockQuote\n   └─ Heading level: \(level)\n\(children)"
+    }
+
+    func testLazyTwoSpaces() {
+        XCTAssertEqual(Self.quotedHeading("      └─ Text \"b\""), tree(">[a]:u\n  b\n>=\n"))
+    }
+
+    func testLazyTab() {
+        XCTAssertEqual(Self.quotedHeading("      └─ Text \"b\""), tree(">[a]:u\n\tb\n>=\n"))
+    }
+
+    func testLazyOneSpaceBeforeReplacementCharacter() {
+        XCTAssertEqual(Self.quotedHeading("      └─ Text \"\u{FFFD}\""), tree(">[a]:u\n \u{FFFD}\n>="))
+    }
+
+    func testMultiLineRemainder() {
+        XCTAssertEqual(
+            Self.quotedHeading("      ├─ Text \"b\"\n      ├─ SoftBreak\n      └─ Text \"c\""),
+            tree(">[a]:u\n b\n c\n>=\n"))
+    }
+
+    func testDashUnderline() {
+        XCTAssertEqual(Self.quotedHeading(level: 2, "      └─ Text \"b\""), tree(">[a]:u\n b\n>---\n"))
+    }
+
+    func testListItemLazyLine() {
+        XCTAssertEqual(
+            "Document\n└─ UnorderedList\n   └─ ListItem\n      └─ Heading level: 1\n         └─ Text \"b\"",
+            tree("- [a]:u\n b\n  =\n"))
+    }
+
+    func testNestedQuotePartialPrefix() {
+        XCTAssertEqual(
+            "Document\n└─ BlockQuote\n   └─ BlockQuote\n      └─ Heading level: 1\n         └─ Text \"b\"",
+            tree(">>[a]:u\n>  b\n>>=\n"))
+    }
+
+    // `[ ] [a]:u` does not begin with a link reference definition, so it is heading text, and a task list item marker
+    // must begin a paragraph, not a heading (Task list items (extension)).
+    func testTaskCheckboxThenDefinitionShapedText() {
+        XCTAssertEqual(
+            "Document\n└─ UnorderedList\n   └─ ListItem\n      └─ Heading level: 1\n         ├─ Text \"[ ] [a]:u\"\n         ├─ SoftBreak\n         └─ Text \"b\"",
+            tree("- [ ] [a]:u\n b\n  =\n"))
+    }
+
+    func testNonLazyContinuation() {
+        XCTAssertEqual(Self.quotedHeading("      └─ Text \"b\""), tree(">[a]:u\n>  b\n>=\n"))
+    }
+
+    func testNoRefDef() {
+        XCTAssertEqual(
+            Self.quotedHeading("      ├─ Text \"a\"\n      ├─ SoftBreak\n      └─ Text \"b\""),
+            tree(">a\n b\n>=\n"))
+    }
+}

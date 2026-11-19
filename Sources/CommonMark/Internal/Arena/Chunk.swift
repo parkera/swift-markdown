@@ -11,7 +11,7 @@
 /// A byte-range reference into either the original source buffer or `DocumentStorage`'s string arena.
 ///
 /// Two-buffer scheme because some node content (text spans, URLs) points directly into the source while other content (entity-decoded text, normalized link references) is materialized into the string arena during parsing.
-internal struct Chunk: Equatable, Hashable {
+internal struct Chunk {
     internal var offset: Int
     internal var length: Int
     internal var inSource: Bool
@@ -37,12 +37,23 @@ internal struct Chunk: Equatable, Hashable {
 
     /// Return a copy narrowed to drop leading and trailing ASCII whitespace (space, tab, `\n`, `\r`), reading bytes through `parser` (which resolves this chunk's buffer via `inSource`).
     internal func trimming(using parser: borrowing BlockParser) -> Chunk {
+        trimming(using: parser, where: \.isSpaceTabOrLineEnding)
+    }
+
+    // A paragraph's or setext heading's raw content drops initial and final whitespace (Paragraphs, Setext headings),
+    // which unlike `trimming`'s set includes line tabulation and form feed (Characters and lines).
+    internal func trimmingWhitespace(using parser: borrowing BlockParser) -> Chunk {
+        trimming(using: parser, where: \.isWhitespaceCharacter)
+    }
+
+    @inline(__always)
+    private func trimming(using parser: borrowing BlockParser, where isTrimmed: (UInt8) -> Bool) -> Chunk {
         var lo = 0
         var hi = length
-        while lo < hi, parser.readByte(at: offset + lo, in: self).isSpaceTabOrNewline {
+        while lo < hi, isTrimmed(parser.readByte(at: offset + lo, in: self)) {
             lo += 1
         }
-        while hi > lo, parser.readByte(at: offset + hi - 1, in: self).isSpaceTabOrNewline {
+        while hi > lo, isTrimmed(parser.readByte(at: offset + hi - 1, in: self)) {
             hi -= 1
         }
         return extracting(lo..<hi)

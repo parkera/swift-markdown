@@ -1,0 +1,91 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Markdown
+import XCTest
+
+class EmptyListItemInterruptTests: XCTestCase {
+    func testEmptyItemWithTrailingSpacesDoesNotInterruptParagraph() {
+        let text = "a\n*  "
+
+        let expectedDump = """
+        Document @1:1-2:4
+        └─ Paragraph @1:1-2:2
+           ├─ Text @1:1-1:2 "a"
+           ├─ SoftBreak
+           └─ Text @2:1-2:2 "*"
+        """
+
+        let document = Document(parsing: text)
+        XCTAssertEqual(expectedDump, document.debugDescription(options: .printSourceLocations))
+    }
+
+    func testNonEmptyItemInterruptsParagraph() {
+        let text = "a\n* b"
+
+        let expectedDump = """
+        Document @1:1-2:4
+        ├─ Paragraph @1:1-1:2
+        │  └─ Text @1:1-1:2 "a"
+        └─ UnorderedList @2:1-2:4
+           └─ ListItem @2:1-2:4
+              └─ Paragraph @2:3-2:4
+                 └─ Text @2:3-2:4 "b"
+        """
+
+        let document = Document(parsing: text)
+        XCTAssertEqual(expectedDump, document.debugDescription(options: .printSourceLocations))
+    }
+
+    func testManyTrailingSpacesLeaveItemEmptyAndDoNotInterruptParagraph() {
+        let text = "a\n*      "
+
+        let expectedDump = """
+        Document @1:1-2:8
+        └─ Paragraph @1:1-2:2
+           ├─ Text @1:1-1:2 "a"
+           ├─ SoftBreak
+           └─ Text @2:1-2:2 "*"
+        """
+
+        let document = Document(parsing: text)
+        XCTAssertEqual(expectedDump, document.debugDescription(options: .printSourceLocations))
+    }
+
+    func testFivePlusSpacesThenContentInterruptsAsCodeBlock() {
+        let text = "a\n*      x"
+
+        let expectedDump = """
+        Document @1:1-2:9
+        ├─ Paragraph @1:1-1:2
+        │  └─ Text @1:1-1:2 "a"
+        └─ UnorderedList @2:1-2:9
+           └─ ListItem @2:1-2:9
+              └─ CodeBlock @2:7-2:9 language: none
+                  x
+        """
+
+        let document = Document(parsing: text)
+        XCTAssertEqual(expectedDump, document.debugDescription(options: .printSourceLocations))
+    }
+
+    func testStandaloneEmptyItemFormsList() {
+        let text = "*  "
+
+        let expectedDump = """
+        Document @1:1-1:4
+        └─ UnorderedList @1:1-1:2
+           └─ ListItem @1:1-1:2
+        """
+
+        let document = Document(parsing: text)
+        XCTAssertEqual(expectedDump, document.debugDescription(options: .printSourceLocations))
+    }
+}

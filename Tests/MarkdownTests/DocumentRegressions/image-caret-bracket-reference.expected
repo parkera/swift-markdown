@@ -1,0 +1,4 @@
+Document @1:1-3:7
+└─ Paragraph @1:1-1:6
+   └─ Image @1:1-1:6 source: "o"
+      └─ Text @1:3-1:5 "^1"

@@ -1,0 +1,252 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Testing
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import CommonMark
+
+internal func dfsCompleteness(
+    _ node: borrowing MarkdownNode,
+    into out: inout [(kind: MarkdownNode.Kind, range: Range<MarkdownNode.SourcePosition>?, isLeaf: Bool)]
+) {
+    out.append((node.kind, node.sourceRange, node.isLeaf))
+    node.children.forEach { child in
+        dfsCompleteness(child, into: &out)
+    }
+}
+
+@Suite("Source range completeness")
+struct SourceRangeCompletenessTests {
+
+    // Every example parses with these options rather than its own spec annotation, so each check
+    // covers every example.
+    private static let options: MarkdownDocument.ParseOptions =
+        [.tables, .strikethrough, .tasklist, .tableSpans, .sourcePosition, .smart]
+
+    @Test("every non-exempt node carries a source range")
+    func everyNonExemptNodeHasRange() throws {
+        let audit = try Self.audit(options: Self.options)
+
+        // Fixture sanity: an empty corpus or a walk that never descends into children fails loudly.
+        #expect(audit.totalNodes > 3000)
+        // The tables section inserts exactly two empty cells; pinning the count keeps a childless
+        // cell that should have a source range from passing as one of them.
+        #expect(audit.exemptFillerCells == 2)
+        #expect(audit.failures.isEmpty, Comment(rawValue: audit.failures.prefix(25).joined(separator: "\n")))
+    }
+
+    // A letter is replaced rather than a NUL inserted, so block markers and most inline syntax stay intact.
+    @Test("every non-exempt node carries a source range when content contains NULs")
+    func everyNonExemptNodeWithNULHasRange() throws {
+        let audit = try Self.audit(options: Self.options) { $0.replacingOccurrences(of: "o", with: "\u{0}") }
+
+        #expect(audit.totalNodes > 3000)
+        #expect(audit.exemptFillerCells == 2)
+        #expect(audit.failures.isEmpty, Comment(rawValue: audit.failures.prefix(25).joined(separator: "\n")))
+    }
+
+    // A NUL is one source byte, as an `o` is, so replacing each `o` with a NUL leaves every node's source range unchanged
+    // wherever it leaves the node tree unchanged.
+    @Test("replacing an `o` with a NUL leaves every source range unchanged")
+    func nulReplacementPreservesRanges() throws {
+        func nodes(_ markdown: String) -> [(kind: String, range: String)] {
+            var nodes: [(kind: MarkdownNode.Kind, range: Range<MarkdownNode.SourcePosition>?, isLeaf: Bool)] = []
+            MarkdownDocument.withParsedDocument(markdown, options: Self.options) { doc in
+                dfsCompleteness(doc.root, into: &nodes)
+            }
+            return nodes.map { ("\($0.kind)", String(describing: $0.range)) }
+        }
+
+        var compared = 0
+        var failures: [String] = []
+        for ex in try SpecParser.loadSpec() {
+            let original = nodes(ex.markdown)
+            let withNUL = nodes(ex.markdown.replacingOccurrences(of: "o", with: "\u{0}"))
+            // A NUL can change structure (an `o` in an HTML tag or attribute name, an autolink or a link label), and then its ranges aren't comparable.
+            guard ex.markdown.contains("o"), original.map(\.kind) == withNUL.map(\.kind) else { continue }
+            compared += 1
+            for (a, b) in zip(original, withNUL) where a.range != b.range {
+                failures.append("#\(ex.number) [\(ex.section)] \(a.kind): \(a.range) became \(b.range); input=\(ex.markdown.debugDescription)")
+            }
+        }
+
+        // Fixture sanity: most examples contain an `o` and keep their structure, so a substitution that broke structure wholesale fails loudly.
+        #expect(compared > 500)
+        #expect(failures.isEmpty, Comment(rawValue: failures.prefix(25).joined(separator: "\n")))
+    }
+
+    @Test("every non-exempt node carries a source range in inline-only parsing", arguments: [
+        MarkdownDocument.ParseOptions.inlineOnly, .preserveWhitespace,
+    ], ["\n", "\r\n"])
+    func everyNonExemptInlineOnlyNodeHasRange(mode: MarkdownDocument.ParseOptions, lineEnding: String) throws {
+        let audit = try Self.audit(options: Self.options.union(mode)) { $0.replacingOccurrences(of: "\n", with: lineEnding) }
+
+        #expect(audit.totalNodes > 3000)
+        // Inline-only parsing builds no tables.
+        #expect(audit.exemptFillerCells == 0)
+        #expect(audit.failures.isEmpty, Comment(rawValue: audit.failures.prefix(25).joined(separator: "\n")))
+    }
+
+    enum Container: String, CaseIterable, Sendable {
+        case blockQuote
+        case listItem
+        case listItemInBlockQuote
+        case tabAfterBlockQuoteMarker
+        case tabIndentedListItem
+        // The unprefixed first line is a lazy continuation of the `> a` paragraph wherever it is paragraph text, so a
+        // table's header line is lazy.
+        case lazyFirstLine
+
+        func nest(_ markdown: String) -> String {
+            var lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let trailingNewline = lines.last == ""
+            if trailingNewline { lines.removeLast() }
+            let (first, rest): (String, String) = switch self {
+            case .blockQuote: ("> ", "> ")
+            case .listItem: ("- ", "  ")
+            case .listItemInBlockQuote: ("> - ", ">   ")
+            case .tabAfterBlockQuoteMarker: (">\t", ">\t")
+            case .tabIndentedListItem: ("-\t", "\t")
+            case .lazyFirstLine: ("", "> ")
+            }
+            let nested = lines.enumerated().map { ($0.offset == 0 ? first : rest) + $0.element }
+            let lead = self == .lazyFirstLine ? "> a\n" : ""
+            return lead + nested.joined(separator: "\n") + (trailingNewline ? "\n" : "")
+        }
+    }
+
+    // A nested block's lines aren't contiguous in the source, so this covers content that maps back to source line by
+    // line: notably tables, whose rows, cells and cell inlines must each lie on their own source line.
+    @Test("every non-exempt node carries a source range when nested in a container", arguments: Container.allCases)
+    func everyNonExemptNestedNodeHasRange(container: Container) throws {
+        let audit = try Self.audit(options: Self.options, transform: container.nest)
+
+        #expect(audit.totalNodes > 3000)
+        #expect(audit.exemptFillerCells == 2)
+        #expect(audit.failures.isEmpty, Comment(rawValue: audit.failures.prefix(25).joined(separator: "\n")))
+    }
+
+    @Test("no range starts or ends on whitespace outside its content", arguments: ["\n", "  \n", "\t\n", "\u{0B}\n", "\r\n"])
+    func rangesEndOnContent(lineEnding: String) throws {
+        var checked = 0
+        var failures: [String] = []
+        let optionSets: [MarkdownDocument.ParseOptions] = [
+            Self.options, Self.options.union([.footnotes, .gfmAutolink]), Self.options.union(.inlineOnly),
+        ]
+        for ex in try SpecParser.loadSpec() {
+            for source in ([ex.markdown] + Container.allCases.map({ $0.nest(ex.markdown) })).map({ $0.replacingOccurrences(of: "\n", with: lineEnding) }) {
+                for options in optionSets {
+                    let result = Self.boundaryFailures(source, options: options)
+                    checked += result.checked
+                    failures += result.failures.map { "#\(ex.number) [\(ex.section)] \($0); input=\(source.debugDescription)" }
+                }
+            }
+        }
+
+        #expect(checked > 80_000)
+        #expect(failures.isEmpty, Comment(rawValue: failures.prefix(25).joined(separator: "\n")))
+    }
+
+    private static func boundaryFailures(_ markdown: String, options: MarkdownDocument.ParseOptions) -> (checked: Int, failures: [String]) {
+        let bytes = Array(markdown.utf8)
+        var lineStarts = [bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0]
+        var i = lineStarts[0]
+        while i < bytes.count {
+            if bytes[i] == 0x0D, i + 1 < bytes.count, bytes[i + 1] == 0x0A { i += 1 }
+            if bytes[i] == 0x0A || bytes[i] == 0x0D { lineStarts.append(i + 1) }
+            i += 1
+        }
+        func offset(_ p: MarkdownNode.SourcePosition) -> Int { lineStarts[p.line - 1] + p.column - 1 }
+        func isWhitespace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C }
+
+        var checked = 0
+        var failures: [String] = []
+        func check(_ node: borrowing MarkdownNode) {
+            checked += 1
+            node.children.forEach { check($0) }
+            let kind = node.kind
+            let literal = Array((node.literal() ?? "").utf8)
+            var childStarts: Set<Int> = [], childEnds: Set<Int> = []
+            node.children.forEach { child in
+                if let r = child.sourceRange { childStarts.insert(offset(r.lowerBound)); childEnds.insert(offset(r.upperBound)) }
+            }
+            guard let range = node.sourceRange else { return }
+            let start = offset(range.lowerBound), end = offset(range.upperBound)
+            if case .document = kind {
+                if start != lineStarts[0] || end != bytes.count {
+                    failures.append("document \(range) is not the whole input")
+                }
+                return
+            }
+            guard start < end else { return }
+            let lastLine = literal.last == 0x0A ? literal.dropLast() : literal[...]
+            var blockLiteral = false
+            switch kind {
+            case .codeBlock, .htmlBlock: blockLiteral = true
+            default: break
+            }
+            let startHeld = childStarts.contains(start) || (kind == .text || blockLiteral) && literal.first.map(isWhitespace) == true
+            var endHeld = childEnds.contains(end) || kind == .text && literal.last.map(isWhitespace) == true
+                || blockLiteral && lastLine.last.map(isWhitespace) == true
+            if blockLiteral, bytes[end - 1] == 0x0A || bytes[end - 1] == 0x0D, lastLine.isEmpty || lastLine.last == 0x0A {
+                endHeld = true
+            }
+            // In inline-only parsing the paragraph ends where the input's last line ends, trailing whitespace included.
+            if kind == .paragraph, options.contains(.inlineOnly) {
+                endHeld = true
+            }
+            if isWhitespace(bytes[start]) && !startHeld { failures.append("\(kind) \(range) starts on whitespace") }
+            if isWhitespace(bytes[end - 1]) && !endHeld { failures.append("\(kind) \(range) ends on whitespace") }
+        }
+        MarkdownDocument.withParsedDocument(markdown, options: options) { check($0.root) }
+        return (checked, failures)
+    }
+
+    private static func audit(options: MarkdownDocument.ParseOptions, transform: (String) -> String = { $0 }) throws -> (totalNodes: Int, exemptFillerCells: Int, failures: [String]) {
+        let examples = try SpecParser.loadSpec()
+        #expect(examples.count > 600)
+
+        var totalNodes = 0
+        var exemptFillerCells = 0
+        var failures: [String] = []
+
+        for ex in examples {
+            var nodes: [(kind: MarkdownNode.Kind, range: Range<MarkdownNode.SourcePosition>?, isLeaf: Bool)] = []
+            let markdown = transform(ex.markdown)
+            MarkdownDocument.withParsedDocument(markdown, options: options) { doc in
+                dfsCompleteness(doc.root, into: &nodes)
+            }
+            totalNodes += nodes.count
+
+            for node in nodes {
+                switch node.kind {
+                case .softBreak, .lineBreak:
+                    continue
+                default:
+                    break
+                }
+
+                if node.range == nil {
+                    // A table cell with neither children nor a source range is one inserted into a body row with fewer cells than the header row.
+                    if case .tableCell = node.kind, node.isLeaf {
+                        exemptFillerCells += 1
+                        continue
+                    }
+                    failures.append("#\(ex.number) [\(ex.section)] \(node.kind): nil sourceRange; input=\(markdown.debugDescription)")
+                }
+            }
+        }
+        return (totalNodes, exemptFillerCells, failures)
+    }
+}

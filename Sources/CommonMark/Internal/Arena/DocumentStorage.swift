@@ -12,7 +12,7 @@ internal import BasicContainers
 
 /// Owning storage for parser-produced AST data.
 ///
-/// Holds only the values produced by parsing - nodes, materialized strings, table alignments, and parse options. The source bytes are *borrowed* by the owning `MarkdownDocument` (as a `Span`), not owned here.
+/// Holds only the values produced by parsing - nodes, materialized strings, and parse options. The source bytes are *borrowed* by the owning `MarkdownDocument` (as a `Span`), not owned here.
 ///
 /// `~Copyable` so the storage can never be silently duplicated. `MarkdownDocument` owns one of these and threads it `inout` through the parser.
 internal struct DocumentStorage: ~Copyable {
@@ -31,35 +31,22 @@ internal struct DocumentStorage: ~Copyable {
     /// Append-only pool of content segments. A node's content (`NodeData`) is a `ContentRef` slice `[first, first + count)` of this pool. Single-segment refs (the common case) append exactly one entry here.
     internal var segments: UniqueArray<Segment> = UniqueArray(minimumCapacity: 16)
 
-    /// Per-table-node alignment storage.
-    ///
-    /// `NodeData.table` stores an offset into this array plus a column count.
-    internal var tableAlignments: UniqueArray<MarkdownNode.TableAlignment> = UniqueArray()
-
     /// Link reference definitions discovered while finalizing paragraphs.
     ///
-    /// Keys are normalized labels (CommonMark §4.7 normalization: case-folded ASCII, internal whitespace runs collapsed to a single space). First definition for any given label wins.
-    internal var referenceMap: [String: ReferenceDefinition] = [:]
+    /// Keys are normalized labels (CommonMark §4.7 normalization: case-folded, internal whitespace runs collapsed to a single space). First definition for any given label wins.
+    internal var referenceMap = [NormalizedLabel: ReferenceDefinition]()
 
-    /// Fork-specific extended-attribute reference definitions of the form `^[label]: attrs`.
+    /// Extended-attribute reference definitions of the form `^[label]: attrs`.
     ///
     /// Keyed by the same normalized label form as `referenceMap` but stored separately so `[foo]` (link) and `^[foo]` (attribute) lookups don't collide. First definition wins.
-    internal var attributeReferenceMap: [String: Chunk] = [:]
+    internal var attributeReferenceMap = [NormalizedLabel: Chunk]()
 
-    /// GFM footnote definitions discovered while finalizing paragraphs.
+    /// GFM footnote definitions.
     ///
     /// Keyed by normalized label, value is the index of the `.footnoteDefinition` node in `nodes`. First definition wins.
-    internal var footnoteMap: [String: Index] = [:]
+    internal var footnoteMap: [NormalizedLabel: Index] = .init()
 
-    /// Counter for assigning 1-based indices to `.footnoteReference` nodes in order of first reference.
-    ///
-    /// The first `[^a]` reference becomes index 1; subsequent `[^a]`s reuse index 1; the next distinct label becomes index 2; and so on.
-    internal var nextFootnoteIndex: Int32 = 0
-
-    /// Map of normalized footnote label -> assigned 1-based index for references that have already been seen.
-    ///
-    /// Lets later references to the same label reuse the original index without consulting the definition node directly.
-    internal var footnoteIndices: [String: Int32] = [:]
+    internal var footnoteDefinitionOrder: [Index] = []
 
     /// Number of lines in the document.
     internal var lineCount = 0
@@ -74,7 +61,7 @@ internal struct DocumentStorage: ~Copyable {
         internal static let unset = SourceByteRange(start: -1, end: -1)
     }
 
-    /// Byte offset (into the original source, post-BOM) at which each line begins.
+    /// Byte offset (into the original source) at which each line begins.
     ///
     /// Index `i` holds the start of line `i+1`. Built during `parse()` ONLY when `.sourcePosition` is set; empty otherwise. Used to convert a node's byte range into 1-based (line, column) positions.
     internal var lineStarts: UniqueArray<Int> = UniqueArray()
@@ -99,7 +86,7 @@ internal struct DocumentStorage: ~Copyable {
     }
 
     /// The arena offset of the shared interned `"\n"` byte reserved in `init`.
-    internal static let newlineOffset: Int32 = 0
+    internal static let newlineOffset = 0
 
     /// A `Segment` addressing the shared interned `"\n"`.
     ///
@@ -138,21 +125,21 @@ internal struct DocumentStorage: ~Copyable {
         if chunk.isEmpty {
             return .empty
         }
-        let first = Int32(segments.count)
+        let first = segments.count
         segments.append(Segment(chunk))
-        return ContentRef(first: first, count: 1, totalLength: Int32(chunk.length))
+        return ContentRef(first: first, count: 1, totalLength: chunk.length)
     }
 
-    /// Append a run of segments as a single `ContentRef`. Used for multi-segment content (multi-line joins, prefixed autolinks).
+    /// Append a run of segments as a single `ContentRef`. Used for multi-segment content (multi-line joins).
     internal mutating func intern(_ pieces: consuming UniqueArray<Segment>) -> ContentRef {
-        let first = Int32(segments.count)
-        var total: Int32 = 0
+        let first = segments.count
+        var total = 0
         for i in 0..<pieces.count {
             let piece = pieces[i]
             segments.append(piece)
             total += piece.length
         }
-        let count = Int32(segments.count) - first
+        let count = segments.count - first
         if count == 0 {
             return .empty
         }
@@ -160,13 +147,9 @@ internal struct DocumentStorage: ~Copyable {
     }
 
     /// Read a single-segment `ContentRef` back as a `Chunk`.
-    ///
-    /// Valid only when `ref.count <= 1` - used by parser code (emphasis trimming, link-opener offset lookup) that operates on leaf content, which is always single-segment because soft breaks split text at newlines.
     internal func chunk(of ref: ContentRef) -> Chunk {
-        if ref.count == 0 {
-            return .empty
-        }
-        return segments[Int(ref.first)].chunk
+        precondition(ref.count == 1, "a footnote label is a single non-empty segment")
+        return segments[ref.first].chunk
     }
 
     /// Trim a leaf node's single-segment literal in place.
@@ -174,12 +157,12 @@ internal struct DocumentStorage: ~Copyable {
     /// Drop `trimStart` bytes off the front and set the byte length to `newLength`. Allocation-free - each leaf owns a unique pooled segment, so mutating it doesn't alias another node. Used by emphasis/strong resolution, which trims delimiter runs off the surrounding text nodes.
     internal mutating func trimLiteral(of node: Index, trimStart: Int, newLength: Int) {
         guard case .literal(let ref) = nodes[node].data, ref.count == 1 else {
-            return
+            preconditionFailure("a delimiter run's or an image opener's text node is a single-segment literal")
         }
-        let i = Int(ref.first)
-        segments[i].offset += Int32(trimStart)
-        segments[i].length = Int32(newLength)
-        nodes[node].data = .literal(ContentRef(first: ref.first, count: 1, totalLength: Int32(newLength)))
+        let i = ref.first
+        segments[i].offset += trimStart
+        segments[i].length = newLength
+        nodes[node].data = .literal(ContentRef(first: ref.first, count: 1, totalLength: newLength))
     }
 
     /// Read access to a node by index. Internal helpers only - public access goes through `MarkdownNode`.
@@ -200,17 +183,32 @@ internal struct DocumentStorage: ~Copyable {
         nodes[parentIndex].lastChild = childIndex
     }
 
+    // Tree passes walk links instead of recursing, so no nesting depth can overflow the stack.
+    internal func ascend(from parent: inout Index, resumingAt child: inout Index?, within root: Index) -> Bool {
+        if parent == root {
+            return false
+        }
+        guard let grandparent = nodes[parent].parent else {
+            preconditionFailure("only the document node has no parent, and a walk never climbs above its root")
+        }
+        child = nodes[parent].next
+        parent = grandparent
+        return true
+    }
+
     /// Detach `childIndex` from its current parent's child list.
     ///
     /// The node itself remains in `nodes` (so other indices stay stable) but is orphaned - DFS traversals will not visit it. Used when ref-def parsing consumes an entire paragraph's content.
     ///
-    /// The detached node's `parent` pointer is preserved so that paragraph finalize can still bubble `state.current` back up via `parent` after dropping the empty paragraph.
+    /// The detached node's `parent` pointer is preserved so that paragraph finalize can still bubble `current` back up via `parent` after dropping the empty paragraph.
     internal mutating func unlinkChild(_ childIndex: Index) {
         guard let parent = nodes[childIndex].parent else {
-            return
+            preconditionFailure("only the document node has no parent, and it is never unlinked")
         }
         let prev = nodes[childIndex].previous
         let next = nodes[childIndex].next
+        assert(prev != nil || nodes[parent].firstChild == childIndex, "unlinkChild on a node that isn't linked into its parent's child list")
+        assert(next != nil || nodes[parent].lastChild == childIndex, "unlinkChild on a node that isn't linked into its parent's child list")
         if let prev {
             nodes[prev].next = next
         } else {
@@ -257,5 +255,13 @@ internal struct DocumentStorage: ~Copyable {
         } else if let parent {
             nodes[parent].firstChild = newChild
         }
+    }
+}
+
+extension Dictionary {
+    internal mutating func storeIfAbsent(_ value: Value, forKey key: Key) {
+        // A write access through the defaulting subscript stores the default only when `key` has no value.
+        func access(_: inout Value) {}
+        access(&self[key, default: value])
     }
 }

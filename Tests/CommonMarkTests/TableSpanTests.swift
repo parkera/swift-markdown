@@ -9,47 +9,22 @@
 */
 
 import Testing
-@testable import CommonMark
+import CommonMark
 
 /// Tests for `.tableSpans` and `.tableRowspanDitto`, which let GFM table cells span columns and rows.
 @Suite("Parse options - table spans")
 struct TableSpanTests {
 
-    /// `(columns, rows, text)` for each cell of each row of the first table in the document.
-    private func tableSpans(_ doc: borrowing MarkdownDocument) -> [[(columns: Int, rows: Int, text: String)]] {
-        var rows: [[(columns: Int, rows: Int, text: String)]] = []
-        var found = false
-        let root = doc.root
-        root.children.forEach { block in
-            if found || block.kind != .table { return }
-            found = true
-            block.children.forEach { row in
-                guard case .tableRow = row.kind else { return }
-                var cells: [(columns: Int, rows: Int, text: String)] = []
-                row.children.forEach { cell in
-                    guard case .tableCell(_, let columns, let rows) = cell.kind else { return }
-                    var text = ""
-                    cell.children.forEach { inline in
-                        if let lit = inline.literal() { text += lit }
-                    }
-                    cells.append((columns, rows, text))
-                }
-                rows.append(cells)
-            }
-        }
-        return rows
-    }
-
     // MARK: - colspan
 
     @Test("an empty `||` cell becomes a colspan filler and grows the cell to its left")
-    func colspan() throws {
+    func colspan() {
         let source = """
         | a | b | c |
         |---|---|---|
         | x || y |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: [.tables, .tableSpans]) { tableSpans($0) }
+        let rows = firstTableCells(source, options: [.tables, .tableSpans])
         // Header: three ordinary 1×1 cells.
         #expect(rows[0].map(\.columns) == [1, 1, 1])
         // Body: `x` spans two columns, the `||` cell is a 0-column filler, `y` is ordinary.
@@ -58,27 +33,90 @@ struct TableSpanTests {
     }
 
     @Test("a whitespace-only cell does NOT trigger a colspan")
-    func whitespaceCellIsNotColspan() throws {
+    func whitespaceCellIsNotColspan() {
         let source = """
         | a | b | c |
         |---|---|---|
         | x |  | y |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: [.tables, .tableSpans]) { tableSpans($0) }
+        let rows = firstTableCells(source, options: [.tables, .tableSpans])
         #expect(rows[1].map(\.columns) == [1, 1, 1])
+    }
+
+    // Excess cells are ignored (Tables (extension)), but the `||` fillers after a kept cell add to its colspan even
+    // past the column count.
+
+    @Test("one `||` filler grows a single-column cell's colspan past the column count")
+    func colspanExceedsColumnCountByOne() {
+        let rows = firstTableCells("o\n|-\no||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [2])
+    }
+
+    @Test("two `||` fillers grow a single-column cell's colspan to three")
+    func colspanExceedsColumnCountByTwo() {
+        let rows = firstTableCells("o\n|-\no|||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [3])
+    }
+
+    @Test("three `||` fillers grow a single-column cell's colspan to four")
+    func colspanExceedsColumnCountByThree() {
+        let rows = firstTableCells("o\n|-\no||||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [4])
+    }
+
+    @Test("a leading pipe does not change the uncapped colspan")
+    func colspanExceedsColumnCountWithLeadingPipe() {
+        let rows = firstTableCells("o\n|-\n|o||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [2])
+    }
+
+    @Test("a two-column row grows its first cell's colspan past the column count")
+    func colspanExceedsColumnCountTwoColumns() {
+        let rows = firstTableCells("a|b\n-|-\no|||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [3, 0])
+    }
+
+    @Test("a two-column row grows its first cell's colspan to four")
+    func colspanExceedsColumnCountTwoColumnsByTwo() {
+        let rows = firstTableCells("a|b\n-|-\no||||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [4, 0])
+    }
+
+    @Test("a single-column cell with a trailing pipe has no colspan")
+    func singleColumnNoColspan() {
+        let rows = firstTableCells("o\n|-\no|", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [1])
+    }
+
+    @Test("a two-column row with one `||` filler spans both columns")
+    func twoColumnSingleFiller() {
+        let rows = firstTableCells("a|b\n-|-\no||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [2, 0])
+    }
+
+    @Test("a three-column row with two `||` fillers fills the row exactly")
+    func threeColumnTwoFillers() {
+        let rows = firstTableCells("a|b|c\n-|-|-\no|||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [3, 0, 0])
+    }
+
+    @Test("a lone `||` body row is a single colspan-0 filler")
+    func lonePipePairFiller() {
+        let rows = firstTableCells("o\n|-\n||", options: [.tables, .tableSpans])
+        #expect(rows[1].map(\.columns) == [0])
     }
 
     // MARK: - rowspan
 
     @Test("a `^` cell becomes a rowspan filler and grows the cell above")
-    func rowspan() throws {
+    func rowspan() {
         let source = """
         | a | b |
         |---|---|
         | x | y |
         | ^ | z |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: [.tables, .tableSpans]) { tableSpans($0) }
+        let rows = firstTableCells(source, options: [.tables, .tableSpans])
         // First body row: `x` now spans two rows.
         #expect(rows[1].map(\.rows) == [2, 1])
         #expect(rows[1].map(\.text) == ["x", "y"])
@@ -88,14 +126,14 @@ struct TableSpanTests {
     }
 
     @Test("without .tableRowspanDitto, a `\"` cell is not a rowspan marker")
-    func dittoRequiresOption() throws {
+    func dittoRequiresOption() {
         let source = """
         | a | b |
         |---|---|
         | x | y |
         | " | z |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: [.tables, .tableSpans]) { tableSpans($0) }
+        let rows = firstTableCells(source, options: [.tables, .tableSpans])
         // `"` is ordinary content (curly-quote smart is off): no span, text preserved.
         #expect(rows[1].map(\.rows) == [1, 1])
         #expect(rows[2].map(\.rows) == [1, 1])
@@ -103,14 +141,14 @@ struct TableSpanTests {
     }
 
     @Test("with .tableRowspanDitto, a `\"` cell acts as the rowspan marker")
-    func dittoMarker() throws {
+    func dittoMarker() {
         let source = """
         | a | b |
         |---|---|
         | x | y |
         | " | z |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: [.tables, .tableSpans, .tableRowspanDitto]) { tableSpans($0) }
+        let rows = firstTableCells(source, options: [.tables, .tableSpans, .tableRowspanDitto])
         #expect(rows[1].map(\.rows) == [2, 1])
         #expect(rows[2].map(\.rows) == [0, 1])
         #expect(rows[2][0].text == "")
@@ -119,15 +157,16 @@ struct TableSpanTests {
     // MARK: - option gating
 
     @Test("without .tableSpans every cell is an ordinary 1x1 cell")
-    func spansDisabled() throws {
+    func spansDisabled() {
         let source = """
         | a | b | c |
         |---|---|---|
         | x || y |
+        | ^ | z | w |
         """
-        let rows = try MarkdownDocument.withParsedDocument(source, options: .tables) { tableSpans($0) }
-        for row in rows {
-            #expect(row.allSatisfy { $0.columns == 1 && $0.rows == 1 })
-        }
+        let rows = firstTableCells(source, options: .tables)
+        #expect(rows.map { $0.map(\.columns) } == [[1, 1, 1], [1, 1, 1], [1, 1, 1]])
+        #expect(rows.map { $0.map(\.rows) } == [[1, 1, 1], [1, 1, 1], [1, 1, 1]])
+        #expect(rows.map { $0.map(\.text) } == [["a", "b", "c"], ["x", "", "y"], ["^", "z", "w"]])
     }
 }

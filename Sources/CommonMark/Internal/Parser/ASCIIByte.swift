@@ -39,17 +39,36 @@ extension UInt8 {
 
     /// Space, horizontal tab, line feed, or carriage return.
     @inline(__always)
-    var isSpaceTabOrNewline: Bool {
+    var isSpaceTabOrLineEnding: Bool {
         self == UInt8(ascii: " ") || self == UInt8(ascii: "\t")
             || self == UInt8(ascii: "\n") || self == UInt8(ascii: "\r")
     }
 
+    @inline(__always)
+    var isLineWhitespace: Bool {
+        self == UInt8(ascii: " ") || self == UInt8(ascii: "\t")
+            || self == 0x0B || self == 0x0C
+    }
+
     /// ASCII whitespace: space, tab, newline, carriage return, vertical tab, or form feed.
     @inline(__always)
-    var isASCIISpace: Bool {
+    var isWhitespaceCharacter: Bool {
         switch self {
         case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"),
              UInt8(ascii: "\r"), 0x0B, 0x0C:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // Flanking tests the spec's Unicode whitespace (Emphasis and strong emphasis), which unlike
+    // `isWhitespaceCharacter` excludes line tabulation (Characters and lines).
+    @inline(__always)
+    var isFlankingSpace: Bool {
+        switch self {
+        case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"),
+             UInt8(ascii: "\r"), 0x0C:
             return true
         default:
             return false

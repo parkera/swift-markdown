@@ -27,7 +27,7 @@ extension MarkdownNode {
         case htmlBlock(body: Segments)
         /// A link or image: destination URL and title spans (either may be empty).
         case link(url: UTF8Span, title: UTF8Span)
-        /// An `^[…]` extended-attribute raw string.
+        /// The attribute string of an `^[…]` inline attribute: the text between its parentheses as written, or for `^[text][label]` the definition's attributes with backslash escapes and character references decoded.
         case attribute(UTF8Span)
         /// A footnote reference or definition label.
         case footnote(label: UTF8Span)
@@ -53,7 +53,7 @@ extension MarkdownNode {
                 return .attribute(_view.utf8Span(of: ref))
             case .footnoteReference(let label):
                 return .footnote(label: _view.utf8Span(of: label))
-            case .footnoteDefinition(let label, _):
+            case .footnoteDefinition(let label):
                 return .footnote(label: _view.utf8Span(of: label))
             default:
                 return .none
@@ -78,7 +78,7 @@ extension MarkdownNode {
         case htmlBlock(body: String)
         /// A link or image: destination URL and title (either may be empty).
         case link(url: String, title: String)
-        /// An `^[…]` extended-attribute raw string.
+        /// The attribute string of an `^[…]` inline attribute: the text between its parentheses as written, or for `^[text][label]` the definition's attributes with backslash escapes and character references decoded.
         case attribute(String)
         /// A footnote reference or definition label.
         case footnote(label: String)
@@ -102,7 +102,7 @@ extension MarkdownNode {
                 return .attribute(_view.string(of: ref))
             case .footnoteReference(let label):
                 return .footnote(label: _view.string(of: label))
-            case .footnoteDefinition(let label, _):
+            case .footnoteDefinition(let label):
                 return .footnote(label: _view.string(of: label))
             default:
                 return .none

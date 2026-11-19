@@ -14,7 +14,7 @@ extension MarkdownDocument {
     /// Pass a set of options when creating a document to enable GitHub Flavored Markdown extensions (tables, strikethrough, autolinks, task lists, and footnotes), to turn on source-position tracking, or to select an inline-only parsing mode. The default value (an empty set) parses plain CommonMark.
     ///
     ///     let options: MarkdownDocument.ParseOptions = [.tables, .strikethrough, .footnotes]
-    ///     try MarkdownDocument.withParsedDocument(source, options: options) { doc in
+    ///     MarkdownDocument.withParsedDocument(source, options: options) { doc in
     ///         // ...
     ///     }
     public struct ParseOptions: OptionSet, Sendable, Hashable {
@@ -66,7 +66,7 @@ extension MarkdownDocument {
 
         /// Enables GFM task list items.
         ///
-        /// A list item whose first paragraph begins with `[ ]`, `[x]`, or `[X]` followed by a space becomes an unchecked or checked task item. Without this option, the brackets stay as ordinary text in the item's first paragraph.
+        /// A list item whose first block is a paragraph beginning with `[ ]`, `[x]`, or `[X]` followed by whitespace or the end of the paragraph becomes an unchecked or checked task item. Without this option, the brackets stay as ordinary text in the item's first paragraph.
         public static let tasklist = MarkdownDocument.ParseOptions(rawValue: 1 << 23)
 
         /// Enables GFM extended autolinks.
@@ -75,8 +75,11 @@ extension MarkdownDocument {
         public static let gfmAutolink = MarkdownDocument.ParseOptions(rawValue: 1 << 24)
 
         /// Enables GFM tables.
-        ///
-        /// A paragraph whose first line contains `|` and whose second line is a delimiter row, such as `:---`, `---:`, or `:---:`, becomes a table with aligned columns.
         public static let tables = MarkdownDocument.ParseOptions(rawValue: 1 << 25)
+
+        /// Enables inline attributes, written as `^[text](key: value)`, and attribute definitions, written as `^[label]: key: value`.
+        ///
+        /// `^[text][label]` takes its attributes from the definition with that label.
+        public static let attributes = MarkdownDocument.ParseOptions(rawValue: 1 << 28)
     }
 }

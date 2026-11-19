@@ -8,205 +8,214 @@
  See https://swift.org/CONTRIBUTORS.txt for Swift project authors
 */
 
-internal import BasicContainers
-
 /// GFM-tables detection and transformation.
-///
-/// Called from `BlockParser.finalize` for `.paragraph` nodes when the `.tables` parse option is set. If the paragraph's content matches the GFM table pattern (header line containing `|` followed by a delimiter line of `:?-+:?` cells), the paragraph node is mutated in place into a `.table` node with `.tableRow` / `.tableCell` descendants.
 extension BlockParser {
 
-    /// Try to transform `node` (a `.paragraph`) and its content `chunk` into a `.table`.
-    /// Only supports reading from the standard source (not materialized strings).
-    /// Returns `true` on success (caller should skip inline-parsing the original paragraph since the cells were already inline-parsed). Returns `false` when the chunk doesn't match the table pattern.
-    internal mutating func parseTable(node: DocumentStorage.Index, chunk inputChunk: Chunk) throws(MarkdownDocument.Error) -> Bool {
-        // The table machinery (line splitting, cell extraction, pipe-unescape) reads exclusively from `storage.strings`. Paragraph content is usually already materialized there, but the source-contiguity fast path can hand us an `inSource` chunk (a zero-copy multi-line source range). A table's header (first) line must contain an unescaped `|`, so before paying for a copy we scan the chunk's first line directly in the source: no pipe there means this paragraph can't be a table and we bail without materializing - which keeps the overwhelmingly common non-table paragraph zero-copy. Only when a pipe is present do we copy into the arena so the rest of this function can address it uniformly. Only paid when `.tables` is enabled.
-        let chunk: Chunk
-        // When the content came in as a zero-copy `inSource` range, the arena copy below is a byte-for-byte image of the source, so any arena offset `A` maps back to source offset `A + sourceDelta`. That lets us stamp source positions onto rows/cells/cell-text. Content that arrived already materialized (blockquote/list/CRLF tables) has no contiguous source image, so positions are left unstamped.
-        let sourceMapped: Bool
-        let sourceDelta: Int
-        if inputChunk.inSource {
-            if !sourceFirstLineHasPipe(chunk: inputChunk) {
-                return false
+    internal mutating func parseTable(node: DocumentStorage.Index, pending: consuming PendingLeaf?) {
+        precondition(pending != nil, "an open paragraph always holds its accumulated content")
+        let leaf = pending!
+        precondition(leaf.node == node, "the pending leaf is the open paragraph's")
+        var lines: [Range<Int>] = []
+        // A `.lazy` range, and a segment made from one, can hold several lines contiguous in the source.
+        func appendLines(of range: Range<Int>) {
+            var lineStart = range.lowerBound
+            for i in range where sourceBytes[i] == UInt8(ascii: "\n") {
+                lines.append(lineStart..<i)
+                lineStart = i + 1
             }
-            let offset = storage.strings.count
-            for i in inputChunk.offset..<(inputChunk.offset + inputChunk.length) {
-                storage.strings.append(sourceBytes[i])
+            lines.append(lineStart..<range.upperBound)
+        }
+        switch consume leaf.content {
+        case .lazy(let range, let joinPending):
+            precondition(!joinPending, "a deferred line join is always consumed by the next line")
+            appendLines(of: range)
+        case .segments(let segs):
+            let nl = storage.newlineSegment
+            for i in 0..<segs.count where segs[i] != nl {
+                precondition(segs[i].inSource && (i == 0 || segs[i - 1] == nl), "a paragraph's lines are source segments joined by line joins")
+                appendLines(of: segs[i].chunk.range)
             }
-            chunk = Chunk(offset: offset, length: inputChunk.length, inSource: false)
-            sourceMapped = positionsEnabled
-            sourceDelta = inputChunk.offset - offset
-        } else {
-            chunk = inputChunk
-            sourceMapped = false
-            sourceDelta = 0
         }
-        let lines = splitLines(chunk: chunk)
-        if lines.count < 2 {
-            return false
-        }
-        let header = lines[0]
-        let delimLine = lines[1]
-        if !lineContainsPipe(line: header) {
-            return false
-        }
-        guard let alignments = parseDelimRow(line: delimLine) else {
-            return false
-        }
+        precondition(lines.count >= 2, "a table-pending paragraph holds its header and delimiter lines")
+        let alignments = parseDelimRow(line: lines[1])
+        precondition(splitCells(line: lines[0]).count == alignments.count, "a table-pending paragraph's header has the delimiter row's column count")
         let columnCount = alignments.count
-        if columnCount == 0 {
-            return false
-        }
-        // GFM: header column count must equal delimiter column count, else not a table - leave the paragraph alone.
-        let headerCells = splitCells(line: header)
-        if headerCells.count != columnCount {
-            return false
-        }
-        // Materialize alignments into the per-document table-alignment array.
-        let alignmentsOffset = storage.tableAlignments.count
-        for a in alignments {
-            storage.tableAlignments.append(a)
-        }
         // Mutate the paragraph node in place.
         storage[node].kind = .table
-        storage[node].data = .table(
-            columnCount: columnCount,
-            alignmentsOffset: alignmentsOffset
-        )
-        let spansEnabled = storage.options.contains(.tableSpans)
-        let dittoEnabled = storage.options.contains(.tableRowspanDitto)
-        // Cell node indices for every row built so far, so a rowspan marker can find the cell above it. Only tracked when `.tableSpans` is on - otherwise it stays empty (no allocation) and the span machinery is skipped entirely, keeping the common table path identical to a span-free build.
-        var previousRows: [[DocumentStorage.Index]] = []
-        // Header row.
-        let headerCellIndices = try appendRow(
-            parent: node,
-            line: header,
-            alignments: alignments,
-            isHeader: true,
-            spansEnabled: spansEnabled,
-            dittoEnabled: dittoEnabled,
-            previousRows: previousRows,
-            sourceMapped: sourceMapped,
-            sourceDelta: sourceDelta
-        )
-        if spansEnabled {
-            previousRows.append(headerCellIndices)
-        }
-        // Body rows. Each subsequent line becomes one `.tableRow`.
-        for k in 2..<lines.count {
-            let cells = try appendRow(
+        // Each column's owner is kept rather than found by scanning up the rows, so a long column of rowspan fillers
+        // stays linear.
+        var rowspanOwners: [DocumentStorage.Index?] = storage.options.contains(.tableSpans) ? Array(repeating: nil, count: columnCount) : []
+        for k in lines.indices where k != 1 {
+            appendRow(
                 parent: node,
                 line: lines[k],
                 alignments: alignments,
-                isHeader: false,
-                spansEnabled: spansEnabled,
-                dittoEnabled: dittoEnabled,
-                previousRows: previousRows,
-                sourceMapped: sourceMapped,
-                sourceDelta: sourceDelta
+                isHeader: k == 0,
+                rowspanOwners: &rowspanOwners
             )
-            if spansEnabled {
-                previousRows.append(cells)
+        }
+        storage.setSourceStart(node, rowRange(lines[0]).lowerBound)
+        storage.setSourceEnd(node, rowRange(lines[lines.count - 1]).upperBound)
+    }
+
+    // Every delimiter-candidate paragraph line asks this, so it counts cells without building arrays.
+    internal mutating func opensTable(header: Range<Int>, delimiter: Range<Int>) -> Int? {
+        var columns = 0
+        var isDelimiterRow = true
+        forEachCell(in: delimiter) { cell in
+            columns += 1
+            if isDelimiterRow && delimiterAlignment(of: cell) == nil {
+                isDelimiterRow = false
             }
         }
-        return true
+        guard isDelimiterRow, columns <= limits.maxTableRowCells else {
+            return nil
+        }
+        precondition(columns > 0, "a delimiter-candidate line holds a `-`, so it splits into at least one cell")
+        // GFM: header column count must equal delimiter column count, else not a table - leave the paragraph alone.
+        var headerCells = 0
+        forEachCell(in: header) { _ in headerCells += 1 }
+        return headerCells == columns ? columns : nil
+    }
+
+    internal mutating func holdsLineOverRowCellLimit(_ lines: Range<Int>) -> Bool {
+        var lineStart = lines.lowerBound
+        for i in lines where sourceBytes[i] == UInt8(ascii: "\n") {
+            if exceedsRowCellLimit(line: lineStart..<i) {
+                return true
+            }
+            lineStart = i + 1
+        }
+        return exceedsRowCellLimit(line: lineStart..<lines.upperBound)
+    }
+
+    internal mutating func tableLimitsAdmitRow(_ line: Range<Int>, autocompletedCells: Int) -> Bool {
+        // A negative limit behaves as zero, the nearest meaningful value (`ParseLimits`).
+        autocompletedCells <= max(limits.maxTableAutocompletedCells, 0) && !exceedsRowCellLimit(line: line)
+    }
+
+    internal mutating func autocompletedCells(_ autocompletedCells: Int, afterRow line: Range<Int>, columns: Int) -> Int {
+        guard limits.maxTableAutocompletedCells < .max else {
+            return autocompletedCells
+        }
+        var cells = 0
+        forEachCell(in: line) { _ in cells += 1 }
+        let (sum, overflow) = autocompletedCells.addingReportingOverflow(max(columns - cells, 0))
+        return overflow ? .max : sum
+    }
+
+    private mutating func exceedsRowCellLimit(line: Range<Int>) -> Bool {
+        let limit = limits.maxTableRowCells
+        // A line has no more cells than bytes, apart from an empty line's one cell.
+        guard max(line.count, 1) > limit else {
+            return false
+        }
+        var cells = 0
+        forEachCell(in: line) { _ in cells += 1 }
+        return cells > limit
+    }
+
+    internal func couldBeDelimiterRow(range: Range<Int>) -> Bool {
+        var sawDash = false
+        for i in range {
+            switch sourceBytes[i] {
+            case UInt8(ascii: "-"):
+                sawDash = true
+            case UInt8(ascii: ":"), UInt8(ascii: "|"):
+                break
+            case let b where b.isLineWhitespace:
+                break
+            default:
+                return false
+            }
+        }
+        return sawDash
+    }
+
+    internal func isLonePipeRow(range: Range<Int>) -> Bool {
+        var i = range.lowerBound
+        while i < range.upperBound && sourceBytes[i].isLineWhitespace {
+            i += 1
+        }
+        guard i < range.upperBound && sourceBytes[i] == UInt8(ascii: "|") else {
+            return false
+        }
+        i += 1
+        while i < range.upperBound && sourceBytes[i].isLineWhitespace {
+            i += 1
+        }
+        return i == range.upperBound
     }
 
     // MARK: - Row construction
 
     /// Build a `.tableRow` node + its cells under `parent`. Missing trailing cells are emitted as empty; extras beyond `columnCount` are dropped.
     ///
-    /// When `spansEnabled`, each cell carries `.tableCell` span data: an empty `||` cell becomes a colspan filler (colspan 0) and grows the preceding cell's colspan; a cell whose content is the lone rowspan marker (`^`, or `"` when `dittoEnabled`) becomes a rowspan filler (rowspan 0) and grows the matching cell in the nearest non-filler row above, with its marker text suppressed. Returns the row's cell node indices (for the next row's rowspan resolution).
-    @discardableResult
+    /// When `spansEnabled`, each cell carries `.tableCell` span data: an empty `||` cell becomes a colspan filler (colspan 0) and grows the preceding cell's colspan; a cell whose content is the lone rowspan marker (`^`, or `"` when `.tableRowspanDitto`) becomes a rowspan filler (rowspan 0) and grows the matching cell in the nearest non-filler row above, with its marker text suppressed.
     private mutating func appendRow(
         parent: DocumentStorage.Index,
         line: Range<Int>,
         alignments: [MarkdownNode.TableAlignment],
         isHeader: Bool,
-        spansEnabled: Bool,
-        dittoEnabled: Bool,
-        previousRows: [[DocumentStorage.Index]],
-        sourceMapped: Bool,
-        sourceDelta: Int
-    ) throws(MarkdownDocument.Error) -> [DocumentStorage.Index] {
+        rowspanOwners: inout [DocumentStorage.Index?]
+    ) {
         let rowIdx = storage.appendNode(NodeRecord(
             kind: .tableRow(isHeader: isHeader),
             parent: parent,
             data: nil
         ))
         storage.appendChild(rowIdx, to: parent)
-        // The row spans its whole source line.
-        if sourceMapped {
-            storage.setSourceStart(rowIdx, line.lowerBound + sourceDelta)
-            storage.setSourceEnd(rowIdx, line.upperBound + sourceDelta)
-        }
+        let range = rowRange(line)
+        storage.setSourceStart(rowIdx, range.lowerBound)
+        storage.setSourceEnd(rowIdx, range.upperBound)
         let cells = splitCells(line: line)
         let columnCount = alignments.count
 
         // Span bookkeeping is only allocated/computed when `.tableSpans` is on. With spans off these stay empty (the empty `Array` is a non-allocating singleton) and every per-cell read below is guarded by `spansEnabled`, so the common table path does no extra allocation or work.
+        let spansEnabled = storage.options.contains(.tableSpans)
         var colspans: [Int] = []
         var rowspans: [Int] = []
         var skipContent: [Bool] = []
-        var cellIndices: [DocumentStorage.Index] = []
         if spansEnabled {
-            colspans = [Int](repeating: 1, count: columnCount)
+            // Sized to every cell, not just the columns kept: a colspan filler past the last column is dropped but
+            // still grows the cell to its left, even past the table's width.
+            colspans = [Int](repeating: 1, count: max(columnCount, cells.count))
             rowspans = [Int](repeating: 1, count: columnCount)
             skipContent = [Bool](repeating: false, count: columnCount)
-            cellIndices.reserveCapacity(columnCount)
-            let markerByte = dittoEnabled ? UInt8(ascii: "\"") : UInt8(ascii: "^")
-            for col in 0..<min(columnCount, cells.count) {
-                let raw = cells[col]
-                // Colspan filler: a literally empty (`||`, zero-width) cell that isn't the first column.
-                if col > 0 && raw.isEmpty {
+            let markerByte = storage.options.contains(.tableRowspanDitto) ? UInt8(ascii: "\"") : UInt8(ascii: "^")
+            // Kept rather than found by scanning left, so a long run of colspan fillers stays linear.
+            var lastRealCell: Int? = nil
+            for col in 0..<cells.count {
+                if cells[col].isEmpty {
                     colspans[col] = 0
-                    var j = col - 1
-                    while j >= 0 {
-                        if colspans[j] > 0 {
-                            colspans[j] += 1
-                            break
-                        }
-                        j -= 1
+                    if let lastRealCell {
+                        colspans[lastRealCell] += 1
                     }
+                } else {
+                    lastRealCell = col
                 }
                 // Rowspan marker: the trimmed cell is exactly the marker byte.
-                let trimmed = trimSpaceTabs(range: raw)
-                if trimmed.count == 1 && storage.strings[trimmed.lowerBound] == markerByte {
-                    rowspans[col] = 0
+                if col < columnCount {
+                    let content = trimmingPadding(cells[col])
+                    if content.count == 1 && sourceBytes[content.lowerBound] == markerByte {
+                        rowspans[col] = 0
+                    }
                 }
             }
-            // Resolve rowspan markers against the cell directly above (body rows only - the header has no row above). Scan upward past filler rows to the cell that owns the span and grow it.
             if !isHeader {
                 for col in 0..<columnCount where rowspans[col] == 0 {
-                    var r = previousRows.count - 1
-                    var spanning: DocumentStorage.Index? = nil
-                    while r >= 0 {
-                        let prev = previousRows[r]
-                        guard col < prev.count else { break }
-                        let candidate = prev[col]
-                        if cellRowspan(candidate) == 0 {
-                            r -= 1
-                            continue
-                        }
-                        spanning = candidate
-                        break
-                    }
-                    if let spanning {
-                        setCellRowspan(spanning, cellRowspan(spanning) + 1)
+                    if let spanning = rowspanOwners[col] {
+                        growRowspan(spanning)
                         skipContent[col] = true
                     }
                 }
             }
         }
 
-        // One pair of reusable inline-scratch stacks for all cells in this row.
-        var delimiters = UniqueArray<DelimiterRecord>()
-        var brackets = UniqueArray<BracketRecord>()
-        // Reused content scratch for all cells in this row. Owned here so its borrow stays independent of the `storage` mutations `parseInline` performs. Cell chunks are always arena-backed (`inSource == false`).
-        var scratch = UniqueArray<UInt8>()
         for col in 0..<columnCount {
-            let alignment = alignments[col]
             let cellIdx = storage.appendNode(NodeRecord(
                 kind: .tableCell(
-                    alignment: alignment,
+                    alignment: alignments[col],
                     columns: spansEnabled ? colspans[col] : 1,
                     rows: spansEnabled ? rowspans[col] : 1
                 ),
@@ -214,272 +223,149 @@ extension BlockParser {
                 data: nil
             ))
             storage.appendChild(cellIdx, to: rowIdx)
-            if spansEnabled {
-                cellIndices.append(cellIdx)
+            if spansEnabled && rowspans[col] != 0 {
+                rowspanOwners[col] = cellIdx
             }
-            // Stamp the cell's source range: the full between-pipes span (including surrounding whitespace). cmark gives an empty `||` filler cell a 1-column-wide range, so widen a zero-width split range by one byte.
-            if sourceMapped, col < cells.count {
-                let cr = cells[col]
-                storage.setSourceStart(cellIdx, cr.lowerBound + sourceDelta)
-                storage.setSourceEnd(cellIdx, (cr.isEmpty ? cr.lowerBound + 1 : cr.upperBound) + sourceDelta)
-            }
-            if col < cells.count && !(spansEnabled && skipContent[col]) {
-                let cellRange = trimSpaceTabs(range: cells[col])
-                if !cellRange.isEmpty {
-                    // Pre-process: replace `\|` with `|` so that whatever pipe-escaping the writer used to keep the cell intact is invisible to inline parsing - even inside a code span.
-                    let cellChunk = unescapePipes(range: cellRange)
-                    // No `\|` was present iff `unescapePipes` returned the range unchanged. In that case (and when the table maps to source) the cell content is a contiguous source slice, so parse it through a source-backed `ContentSpan` and inline stamping lands real source positions on the cell's text/code/etc. Otherwise fall back to an arena copy (no inline positions - the escaped bytes don't map).
-                    let noEscape = cellChunk.offset == cellRange.lowerBound && cellChunk.length == cellRange.count
-                    if sourceMapped && noEscape {
-                        let srcLo = cellRange.lowerBound + sourceDelta
-                        let srcHi = cellRange.upperBound + sourceDelta
-                        try parseInline(
-                            content: ContentSpan(span: sourceBytes.extracting(srcLo..<srcHi), base: srcLo, inSource: true),
-                            into: cellIdx,
-                            delimiters: &delimiters, brackets: &brackets
-                        )
-                    } else {
-                        scratch.removeAll(keepingCapacity: true)
-                        do {
-                            let copyMe = storage.strings.span.extracting(cellChunk.range)
-                            copyMe.withUnsafeBufferPointer { buffer in
-                                scratch.append(copying: buffer)
-                            }
-                        }
-                        try parseInline(
-                            content: ContentSpan(span: scratch.span, base: cellChunk.offset, inSource: cellChunk.inSource),
-                            into: cellIdx,
-                            delimiters: &delimiters, brackets: &brackets
-                        )
-                    }
-                }
-            }
-        }
-        return cellIndices
-    }
-
-    /// Current rowspan of a `.tableCell` node (`1` if it carries no span data).
-    private func cellRowspan(_ idx: DocumentStorage.Index) -> Int {
-        if case .tableCell(_, _, let rowspan) = storage[idx].kind {
-            return rowspan
-        }
-        return 1
-    }
-
-    /// Set the rowspan of a `.tableCell` node, preserving its alignment and colspan.
-    private mutating func setCellRowspan(_ idx: DocumentStorage.Index, _ value: Int) {
-        if case .tableCell(let alignment, let colspan, _) = storage[idx].kind {
-            storage[idx].kind = .tableCell(alignment: alignment, columns: colspan, rows: value)
+            guard col < cells.count else { continue }
+            let content = trimmingPadding(cells[col])
+            storage.setSourceStart(cellIdx, content.isEmpty ? cells[col].lowerBound : content.lowerBound)
+            storage.setSourceEnd(cellIdx, content.isEmpty ? cells[col].lowerBound : content.upperBound)
+            if content.isEmpty || (spansEnabled && skipContent[col]) { continue }
+            queueInlines(of: cellIdx, content: content)
         }
     }
 
-    /// If `range` (in `storage.strings`) contains any `\|` sequences, materialize a copy with each replaced by `|` and return a chunk pointing at the new region. Otherwise return a chunk pointing at the original range.
-    private mutating func unescapePipes(range: Range<Int>) -> Chunk {
-        var hasEscape = false
-        var i = range.lowerBound
-        while i + 1 < range.upperBound {
-            if storage.strings[i] == UInt8(ascii: "\\")
-                && storage.strings[i + 1] == UInt8(ascii: "|") {
-                hasEscape = true
-                break
-            }
-            i += 1
+    private mutating func growRowspan(_ idx: DocumentStorage.Index) {
+        guard case .tableCell(let alignment, let colspan, let rowspan) = storage[idx].kind else {
+            preconditionFailure("a span row holds only table cells")
         }
-        if !hasEscape {
-            return Chunk(
-                offset: range.lowerBound,
-                length: range.count,
-                inSource: false
-            )
-        }
-        let outOffset = storage.strings.count
-        var j = range.lowerBound
-        while j < range.upperBound {
-            let b = storage.strings[j]
-            if b == UInt8(ascii: "\\"), j + 1 < range.upperBound,
-               storage.strings[j + 1] == UInt8(ascii: "|") {
-                storage.strings.append(UInt8(ascii: "|"))
-                j += 2
-                continue
-            }
-            storage.strings.append(b)
-            j += 1
-        }
-        return Chunk(
-            offset: outOffset,
-            length: storage.strings.count - outOffset,
-            inSource: false
-        )
+        storage[idx].kind = .tableCell(alignment: alignment, columns: colspan, rows: rowspan + 1)
     }
 
-    // MARK: - Line / cell splitting
-
-    /// Split `chunk` on `\n` boundaries. Returns ranges into `storage.strings` (caller must have `chunk.inSource == false`).
-    private mutating func splitLines(chunk: Chunk) -> [Range<Int>] {
-        var lines: [Range<Int>] = []
-        let endOff = chunk.offset + chunk.length
-        var i = chunk.offset
-        var lineStart = i
-        while i < endOff {
-            if storage.strings[i] == UInt8(ascii: "\n") {
-                lines.append(lineStart..<i)
-                lineStart = i + 1
+    // Pre-process: replace `\|` with `|` so that whatever pipe-escaping the writer used to keep the cell intact is invisible to inline parsing - even inside a code span.
+    private mutating func queueInlines(of cell: DocumentStorage.Index, content: Range<Int>) {
+        func copies(_ i: Int) -> Int {
+            if sourceBytes[i] == 0 {
+                return 3
             }
-            i += 1
+            return i + 1 < content.upperBound && isEscapedPipe(at: i + 1, from: content.lowerBound) ? 0 : 1
         }
-        if lineStart < endOff {
-            lines.append(lineStart..<endOff)
+        let source = Chunk(offset: content.lowerBound, length: content.count, inSource: true)
+        guard content.contains(where: { copies($0) != 1 }) else {
+            pendingInlines.append((cell, storage.intern(source)))
+            return
         }
-        return lines
+        let offset = storage.strings.count
+        for i in content where copies(i) > 0 {
+            if sourceBytes[i] == 0 {
+                appendReplacementCharacter()
+            } else {
+                storage.strings.append(sourceBytes[i])
+            }
+        }
+        if positionsEnabled {
+            arenaSourceMaps[cell] = rewrittenMap(sourceImage(of: source, map: []), of: source, copies: copies)
+        }
+        pendingInlines.append((cell, storage.intern(arenaChunk(from: offset))))
     }
 
-    /// `true` if `line` contains a `|` that isn't backslash-escaped.
-    private func lineContainsPipe(line: Range<Int>) -> Bool {
-        var i = line.lowerBound
-        while i < line.upperBound {
-            let b = storage.strings[i]
-            if b == UInt8(ascii: "\\") && i + 1 < line.upperBound {
-                i += 2
-                continue
-            }
-            if b == UInt8(ascii: "|") {
-                return true
-            }
-            i += 1
-        }
-        return false
+    // A pipe directly after a backslash is cell content however many backslashes precede it, so `\\|` ends no cell.
+    private func isEscapedPipe(at i: Int, from start: Int) -> Bool {
+        sourceBytes[i] == UInt8(ascii: "|") && i > start && sourceBytes[i - 1] == UInt8(ascii: "\\")
     }
 
-    /// `true` if the first line of an `inSource` `chunk` contains an unescaped `|`, reading directly from `sourceBytes` without materializing. A table's header line must contain a pipe, so this is the cheap necessary-condition gate that keeps non-table paragraphs zero-copy. This runs for every paragraph (when `.tables` is on) and is roughly one linear pass over all first-line bytes, so the scan is vectorized like `LineReader`: 16 bytes per step, stopping at the first byte of interest (`|`, `\n`, or `\`). Only LF endings reach an `inSource` chunk (CRLF/CR paragraphs are materialized), so `\n` is the sole terminator to watch for.
-    private func sourceFirstLineHasPipe(chunk: Chunk) -> Bool {
-        let endOff = chunk.offset + chunk.length
-        return sourceBytes.withUnsafeBufferPointer { buf -> Bool in
-            guard let base = buf.baseAddress else { return false }
-            let pipe = SIMD16<UInt8>(repeating: UInt8(ascii: "|"))
-            let nl = SIMD16<UInt8>(repeating: UInt8(ascii: "\n"))
-            let bs = SIMD16<UInt8>(repeating: UInt8(ascii: "\\"))
-            let lanes = SIMD16<UInt8>(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
-            let noMatch = SIMD16<UInt8>(repeating: 16)
-            var i = chunk.offset
-            while i < endOff {
-                // Vectorized skip over uninteresting bytes; stop at the first `|`, `\n`, or `\`.
-                if i + 16 <= endOff {
-                    let c = UnsafeRawPointer(base + i).loadUnaligned(as: SIMD16<UInt8>.self)
-                    let matched = (c .== pipe) .| (c .== nl) .| (c .== bs)
-                    if !any(matched) {
-                        i += 16
-                        continue
-                    }
-                    i += Int(lanes.replacing(with: noMatch, where: .!matched).min())
-                }
-                // Scalar handling of the byte at `i` (a SIMD match, or the sub-16 tail).
-                let b = base[i]
-                if b == UInt8(ascii: "\n") {
-                    return false
-                }
-                if b == UInt8(ascii: "|") {
-                    return true
-                }
-                if b == UInt8(ascii: "\\") && i + 1 < endOff {
-                    i += 2
-                    continue
-                }
-                i += 1
-            }
-            return false
-        }
-    }
+    // MARK: - Cell splitting
 
-    /// Parse the delimiter row into per-column alignments. Returns nil if the line isn't a valid delimiter row. Each cell must match `\s*:?-+:?\s*` after pipe splitting, with at least one column.
-    private func parseDelimRow(line: Range<Int>) -> [MarkdownNode.TableAlignment]? {
+    /// Parse the delimiter row into per-column alignments. Each cell must match `\s*:?-+:?\s*` after pipe splitting, with at least one column.
+    private mutating func parseDelimRow(line: Range<Int>) -> [MarkdownNode.TableAlignment] {
         let cells = splitCells(line: line)
-        if cells.isEmpty {
+        precondition(!cells.isEmpty, "a delimiter-candidate line holds a `-`, so it splits into at least one cell")
+        return cells.map { cell in
+            guard let alignment = delimiterAlignment(of: cell) else {
+                preconditionFailure("a table-pending paragraph's delimiter line is a delimiter row")
+            }
+            return alignment
+        }
+    }
+
+    private func delimiterAlignment(of cell: Range<Int>) -> MarkdownNode.TableAlignment? {
+        let marker = trimmingPadding(cell)
+        guard !marker.isEmpty else {
             return nil
         }
-        var alignments: [MarkdownNode.TableAlignment] = []
-        alignments.reserveCapacity(cells.count)
-        for cell in cells {
-            let trimmed = trimSpaceTabs(range: cell)
-            if trimmed.isEmpty {
-                return nil
-            }
-            var s = trimmed.lowerBound
-            var e = trimmed.upperBound
-            var leftColon = false
-            var rightColon = false
-            if storage.strings[s] == UInt8(ascii: ":") {
-                leftColon = true
-                s += 1
-            }
-            if e > s && storage.strings[e - 1] == UInt8(ascii: ":") {
-                rightColon = true
-                e -= 1
-            }
-            if s >= e {
-                return nil
-            }
-            for j in s..<e {
-                if storage.strings[j] != UInt8(ascii: "-") {
-                    return nil
-                }
-            }
-            let a: MarkdownNode.TableAlignment
-            switch (leftColon, rightColon) {
-            case (true, true): a = .center
-            case (true, false): a = .left
-            case (false, true): a = .right
-            case (false, false): a = .none
-            }
-            alignments.append(a)
+        let leftColon = sourceBytes[marker.lowerBound] == UInt8(ascii: ":")
+        let rightColon = marker.count > 1 && sourceBytes[marker.upperBound - 1] == UInt8(ascii: ":")
+        let dashes = (marker.lowerBound + (leftColon ? 1 : 0))..<(marker.upperBound - (rightColon ? 1 : 0))
+        if dashes.isEmpty {
+            return nil
         }
-        return alignments
+        for i in dashes where sourceBytes[i] != UInt8(ascii: "-") {
+            return nil
+        }
+        switch (leftColon, rightColon) {
+        case (true, true): return .center
+        case (true, false): return .left
+        case (false, true): return .right
+        case (false, false): return MarkdownNode.TableAlignment.none
+        }
     }
 
     /// Split `line` into cells on unescaped `|`. Strips a single leading and trailing `|` if present (with optional surrounding whitespace).
     private func splitCells(line: Range<Int>) -> [Range<Int>] {
-        var s = line.lowerBound
-        var e = line.upperBound
-        while s < e && storage.strings[s].isSpaceOrTab {
-            s += 1
-        }
-        while e > s && storage.strings[e - 1].isSpaceOrTab {
-            e -= 1
-        }
-        if s < e && storage.strings[s] == UInt8(ascii: "|") {
-            s += 1
-        }
-        if e > s && storage.strings[e - 1] == UInt8(ascii: "|") {
-            // Don't strip a backslash-escaped pipe.
-            if e - 2 < s || storage.strings[e - 2] != UInt8(ascii: "\\") {
-                e -= 1
-            }
-        }
         var cells: [Range<Int>] = []
-        var cellStart = s
-        var i = s
-        while i < e {
-            let b = storage.strings[i]
-            if b == UInt8(ascii: "\\") && i + 1 < e {
-                i += 2
-                continue
-            }
-            if b == UInt8(ascii: "|") {
-                cells.append(cellStart..<i)
-                cellStart = i + 1
-            }
-            i += 1
-        }
-        cells.append(cellStart..<e)
+        forEachCell(in: line) { cells.append($0) }
         return cells
     }
 
-    private func trimSpaceTabs(range: Range<Int>) -> Range<Int> {
+    @inline(__always)
+    private func forEachCell(in line: Range<Int>, _ body: (Range<Int>) -> Void) {
+        var s = line.lowerBound
+        var e = line.upperBound
+        while e > s && sourceBytes[e - 1].isLineWhitespace {
+            e -= 1
+        }
+        var pipe = s
+        while pipe < e && sourceBytes[pipe].isLineWhitespace {
+            pipe += 1
+        }
+        var hadLeadingPipe = false
+        if pipe < e && sourceBytes[pipe] == UInt8(ascii: "|") {
+            s = pipe + 1
+            hadLeadingPipe = true
+        }
+        var hadClosingPipe = false
+        // Don't strip a backslash-escaped pipe.
+        if e > s && sourceBytes[e - 1] == UInt8(ascii: "|") && !isEscapedPipe(at: e - 1, from: line.lowerBound) {
+            e -= 1
+            hadClosingPipe = true
+        }
+        // A leading pipe with only padding after it is zero cells, so `|\n-|` is a paragraph. `||` has a closing
+        // pipe, so its one empty cell is kept.
+        if hadLeadingPipe && !hadClosingPipe && s == e {
+            return
+        }
+        var cellStart = s
+        for i in s..<e where sourceBytes[i] == UInt8(ascii: "|") && !isEscapedPipe(at: i, from: line.lowerBound) {
+            body(cellStart..<i)
+            cellStart = i + 1
+        }
+        body(cellStart..<e)
+    }
+
+    private mutating func rowRange(_ line: Range<Int>) -> Range<Int> {
+        let content = trimmingPadding(line)
+        return content.isEmpty ? line.lowerBound..<line.lowerBound : content
+    }
+
+    // Tab, line tabulation and form feed are whitespace characters (Characters and lines), so they pad a cell as
+    // spaces do (Tables (extension)).
+    private func trimmingPadding(_ range: Range<Int>) -> Range<Int> {
         var s = range.lowerBound
         var e = range.upperBound
-        while s < e && storage.strings[s].isSpaceOrTab {
+        while s < e && sourceBytes[s].isLineWhitespace {
             s += 1
         }
-        while e > s && storage.strings[e - 1].isSpaceOrTab {
+        while e > s && sourceBytes[e - 1].isLineWhitespace {
             e -= 1
         }
         return s..<e

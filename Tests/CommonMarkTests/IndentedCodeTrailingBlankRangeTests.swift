@@ -1,0 +1,200 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Testing
+import CommonMark
+
+@Suite("An indented code block ends at its last line that is not blank")
+struct IndentedCodeTrailingBlankRangeTests {
+
+    static let cases: [TreeDumpCase] = [
+        TreeDumpCase(
+            "top level, an empty line, closed by a line that is not indented",
+            "    a\n\nb\n",
+            """
+            document @1:1-4:1
+              code_block "" "a\\n" @1:5-1:6
+              paragraph @3:1-3:2
+                text "b" @3:1-3:2
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a line of more than four columns of spaces, closed by a line that is not indented",
+            "    a\n      \nb\n",
+            """
+            document @1:1-4:1
+              code_block "" "a\\n" @1:5-1:6
+              paragraph @3:1-3:2
+                text "b" @3:1-3:2
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a line of fewer than four columns of spaces, at the end of the document",
+            "    a\n  \n",
+            """
+            document @1:1-3:1
+              code_block "" "a\\n" @1:5-1:6
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a tab, at the end of the document",
+            "    a\n\t\n",
+            """
+            document @1:1-3:1
+              code_block "" "a\\n" @1:5-1:6
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, several blank lines",
+            "    a\n\n    \n\t\nb\n",
+            """
+            document @1:1-6:1
+              code_block "" "a\\n" @1:5-1:6
+              paragraph @5:1-5:2
+                text "b" @5:1-5:2
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a blank line between two lines",
+            "    a\n\n    b\n",
+            """
+            document @1:1-4:1
+              code_block "" "a\\n\\nb\\n" @1:5-3:6
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a blank line between two lines, then a blank line",
+            "    a\n\n    b\n\n",
+            """
+            document @1:1-5:1
+              code_block "" "a\\n\\nb\\n" @1:5-3:6
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, a last line ending with spaces, then a blank line",
+            "    a  \n\nb\n",
+            """
+            document @1:1-4:1
+              code_block "" "a  \\n" @1:5-1:8
+              paragraph @3:1-3:2
+                text "b" @3:1-3:2
+
+            """
+        ),
+        TreeDumpCase(
+            "top level, closed by the next line",
+            "    a\nb\n",
+            """
+            document @1:1-3:1
+              code_block "" "a\\n" @1:5-1:6
+              paragraph @2:1-2:2
+                text "b" @2:1-2:2
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, a blank line, closed by a line that does not continue the block quote",
+            ">     a\n>\nb\n",
+            """
+            document @1:1-4:1
+              block_quote @1:1-2:2
+                code_block "" "a\\n" @1:7-1:8
+              paragraph @3:1-3:2
+                text "b" @3:1-3:2
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote, more than four columns of spaces, at the end of the document",
+            ">     a\n>     \n",
+            """
+            document @1:1-3:1
+              block_quote @1:1-2:2
+                code_block "" "a\\n" @1:7-1:8
+
+            """
+        ),
+        TreeDumpCase(
+            "bullet item, an empty line, closed by a line that does not continue the item",
+            "-     a\n\nb\n",
+            """
+            document @1:1-4:1
+              list bullet '-' tight @1:1-1:8
+                item @1:1-1:8
+                  code_block "" "a\\n" @1:7-1:8
+              paragraph @3:1-3:2
+                text "b" @3:1-3:2
+
+            """
+        ),
+        TreeDumpCase(
+            "bullet item, a split tab and a line of tabs and spaces, at the end of the document",
+            "+ \t\tB\r\t\t  ",
+            """
+            document @1:1-2:5
+              list bullet '+' tight @1:1-1:6
+                item @1:1-1:6
+                  code_block "" "  B\\n" @1:4-1:6
+
+            """
+        ),
+        TreeDumpCase(
+            "ordered item, fewer than four columns of spaces, at the end of the document",
+            "1.     a\n   \n",
+            """
+            document @1:1-3:1
+              list ordered start=1 delim=period tight @1:1-1:9
+                item @1:1-1:9
+                  code_block "" "a\\n" @1:8-1:9
+
+            """
+        ),
+        TreeDumpCase(
+            "footnote definition, an empty line, closed by a line that does not continue the definition",
+            "[^a]\n\n[^a]: x\n\n        a\n\nb\n",
+            """
+            document @1:1-8:1
+              paragraph @1:1-1:5
+                footnote_reference "1" @1:1-1:5
+              paragraph @7:1-7:2
+                text "b" @7:1-7:2
+              footnote_definition "a" @3:1-5:10
+                paragraph @3:7-3:8
+                  text "x" @3:7-3:8
+                code_block "" "a\\n" @5:9-5:10
+
+            """
+        ),
+        TreeDumpCase(
+            "block quote in a list item, a blank line, at the end of the document",
+            "- >     a\n  >\n",
+            """
+            document @1:1-3:1
+              list bullet '-' tight @1:1-2:4
+                item @1:1-2:4
+                  block_quote @1:3-2:4
+                    code_block "" "a\\n" @1:9-1:10
+
+            """
+        ),
+    ]
+
+    @Test(arguments: cases)
+    func tree(_ c: TreeDumpCase) {
+        #expect(TreeDump.dump(c.source, options: [.sourcePosition, .footnotes], sourceRanges: true) == c.expected)
+    }
+}

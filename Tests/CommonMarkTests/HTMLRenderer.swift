@@ -155,9 +155,6 @@ internal enum HTMLRenderer {
             // Footnote defs are typically gathered into a footnote section at the end of the document; for spec-test parity we render them inline (the spec tests rarely exercise footnotes).
             renderChildren(node, into: &out, tight: false, tagfilter: tagfilter)
         case .attribute:
-            // Fork-specific; render the children's text only.
-            renderChildren(node, into: &out, tight: false, tagfilter: tagfilter)
-        case .customBlock, .customInline:
             renderChildren(node, into: &out, tight: false, tagfilter: tagfilter)
         }
     }
@@ -195,7 +192,6 @@ internal enum HTMLRenderer {
             let isParagraph = child.kind == .paragraph
             if tight && isParagraph {
                 // In a tight list item, EVERY paragraph is unwrapped.
-                // Only insert a leading `\n` when needed: the previous child either was a tight paragraph (no trailing `\n`), or - for the first paragraph after the marker - we want a clean `<li>`-attached layout when the first child is a paragraph AND there ARE later children.
                 if !firstChild && prevWasTightParagraph {
                     out += "\n"
                 }
@@ -330,7 +326,9 @@ internal enum HTMLRenderer {
                     let c = bytes[j]
                     let isLetter = (c >= UInt8(ascii: "a") && c <= UInt8(ascii: "z"))
                         || (c >= UInt8(ascii: "A") && c <= UInt8(ascii: "Z"))
-                    if !isLetter {
+                    let isDigitOrHyphen = (c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9"))
+                        || c == UInt8(ascii: "-")
+                    if !(isLetter || (j > nameStart && isDigitOrHyphen)) {
                         break
                     }
                     j += 1
@@ -364,42 +362,7 @@ internal enum HTMLRenderer {
         }
     }
 
-    /// Replace `\<ASCII punct>` sequences with the punctuation character, per CommonMark backslash-escape rules. Used by link/image URL and title rendering since the parser preserves the original bytes.
-    private static func unescapeBackslashes(_ s: String) -> String {
-        var out: [UInt8] = []
-        out.reserveCapacity(s.utf8.count)
-        let bytes = Array(s.utf8)
-        var i = 0
-        while i < bytes.count {
-            let b = bytes[i]
-            if b == 0x5C, i + 1 < bytes.count {
-                let next = bytes[i + 1]
-                if isASCIIPunctByte(next) {
-                    out.append(next)
-                    i += 2
-                    continue
-                }
-            }
-            out.append(b)
-            i += 1
-        }
-        return String(decoding: out, as: UTF8.self)
-    }
-
-    private static func isASCIIPunctByte(_ b: UInt8) -> Bool {
-        switch b {
-        case 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29,
-             0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
-             0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40,
-             0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60,
-             0x7B, 0x7C, 0x7D, 0x7E:
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// HTML-escape `&`, `<`, `>`, `"` per cmark behavior. Non-ASCII bytes pass through unchanged so the resulting String preserves the source's UTF-8 encoding.
+    /// HTML-escape `&`, `<`, `>`, `"`. Non-ASCII bytes pass through unchanged so the resulting String preserves the source's UTF-8 encoding.
     internal static func htmlEscape(_ s: String) -> String {
         var out: [UInt8] = []
         out.reserveCapacity(s.utf8.count)
@@ -415,7 +378,7 @@ internal enum HTMLRenderer {
         return String(decoding: out, as: UTF8.self)
     }
 
-    /// Percent-encode characters in a URL per cmark/houdini rules. Bytes that need escaping: control chars, space, `<`, `>`, `"`, `\\`, `` ` ``, `^`, `{`, `|`, `}`, plus all non-ASCII. `&` becomes `&amp;` (HTML-escaped, not percent-encoded). `%` is preserved if followed by 2 hex digits (already-encoded sequences); otherwise percent-encoded.
+    /// Percent-encode characters in a URL. Bytes that need escaping: control chars, space, `<`, `>`, `"`, `[`, `\\`, `]`, `` ` ``, `^`, `{`, `|`, `}`, DEL, plus all non-ASCII. `&` becomes `&amp;` (HTML-escaped, not percent-encoded). `%` is preserved if followed by 2 hex digits (already-encoded sequences); otherwise percent-encoded.
     internal static func escapeURL(_ s: String) -> String {
         var out: [UInt8] = []
         out.reserveCapacity(s.utf8.count)
@@ -469,14 +432,6 @@ internal enum HTMLRenderer {
         (b >= 0x30 && b <= 0x39)
             || (b >= 0x41 && b <= 0x46)
             || (b >= 0x61 && b <= 0x66)
-    }
-
-    private static func hexUpper(_ b: UInt8) -> String {
-        let hi = Int(b >> 4)
-        let lo = Int(b & 0x0F)
-        let table: [Character] = ["0","1","2","3","4","5","6","7",
-                                   "8","9","A","B","C","D","E","F"]
-        return String([table[hi], table[lo]])
     }
 
     private static func hexUpperBytes(_ b: UInt8) -> [UInt8] {

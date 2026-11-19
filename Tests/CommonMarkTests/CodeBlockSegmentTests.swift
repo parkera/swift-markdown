@@ -9,173 +9,198 @@
 */
 
 import Testing
-@testable import CommonMark
+import CommonMark
 
-/// One block's content captured three ways for cross-checking the segment representation.
-internal struct BlockContent {
-    var kind: MarkdownNode.Kind
-    var literal: String?
-    var segmentsJoined: String
-    var segmentCount: Int
-    var info: String?
-}
-
-/// Collect every code/HTML block's content (literal, segment byte-join, segment count) in DFS order.
-@available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
-internal func collectCodeAndHTMLBlocks(_ doc: borrowing MarkdownDocument) -> [BlockContent] {
-    var out: [BlockContent] = []
-    visitBlocks(doc.root, into: &out)
-    return out
-}
-
-@available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
-private func visitBlocks(_ node: MarkdownNode, into out: inout [BlockContent]) {
-    if node.kind.isCodeBlock || node.kind == .htmlBlock {
-        var bytes: [UInt8] = []
-        node.literalSegments().forEach { span in
-            let raw = span.span
-            for i in 0..<raw.count { bytes.append(raw[i]) }
-        }
-        out.append(BlockContent(
-            kind: node.kind,
-            literal: node.literal(),
-            segmentsJoined: String(decoding: bytes, as: UTF8.self),
-            segmentCount: node.literalSegments().count,
-            info: node.kind.isCodeBlock ? node.codeBlockInfoString() : nil
-        ))
-    }
-    node.children.forEach { child in
-        visitBlocks(child, into: &out)
-    }
-}
-
-/// Code and HTML block bodies are stored as zero-copy segment lists (source ranges joined by a shared interned `"\n"`), not materialized byte buffers. These tests assert two things for every shape: (1) the public `literal()` String is byte-identical to the joined body lines, and (2) `literalSegments()` concatenated byte-for-byte equals `literal()` - exercising the multi-segment read path that code/HTML blocks are the first production users of.
+/// Code and HTML block bodies are stored as zero-copy segment lists (source ranges joined by a shared interned `"\n"`), not materialized byte buffers.
 @Suite("Code/HTML block segment content")
 struct CodeBlockSegmentTests {
 
-    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
-    private func firstBlock(
-        _ matches: (MarkdownNode.Kind) -> Bool,
-        in source: String,
-        options: MarkdownDocument.ParseOptions = []
-    ) throws -> BlockContent {
-        return try MarkdownDocument.withParsedDocument(source, options: options) { doc in
-            let blocks = collectCodeAndHTMLBlocks(doc)
-            return try #require(blocks.first { matches($0.kind) }, "no matching block found")
-        }
-    }
-
     // MARK: - Fenced code
 
-    @Test("fenced multi-line body is multi-segment and round-trips")
-    func fencedMultiLine() throws {
+    @Test("fenced multi-line body is one segment per line and line ending")
+    func fencedMultiLine() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "```swift\nlet x = 1\nlet y = 2\nprint(x)\n```\n")
-        #expect(r.literal == "let x = 1\nlet y = 2\nprint(x)\n")
-        #expect(r.segmentsJoined == r.literal)
-        #expect(r.segmentCount > 1)  // proves the body is held as multiple segments, not one copy
-        #expect(r.info == "swift")
+        #expect(TreeDump.dumpSegments("```swift\nlet x = 1\nlet y = 2\nprint(x)\n```\n") == """
+            document
+              code_block "swift" "let x = 1\\nlet y = 2\\nprint(x)\\n" ["let x = 1", "\\n", "let y = 2", "\\n", "print(x)", "\\n"]
+
+            """)
     }
 
     @Test("fenced single-line body")
-    func fencedSingleLine() throws {
+    func fencedSingleLine() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "```\nonly line\n```\n")
-        #expect(r.literal == "only line\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("```\nonly line\n```\n") == """
+            document
+              code_block "" "only line\\n" ["only line", "\\n"]
+
+            """)
     }
 
-    @Test("fenced empty body has empty literal")
-    func fencedEmpty() throws {
+    @Test("fenced empty body has no segments")
+    func fencedEmpty() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "```\n```\n")
-        #expect((r.literal ?? "") == "")
-        #expect(r.segmentsJoined == "")
+        #expect(TreeDump.dumpSegments("```\n```\n") == """
+            document
+              code_block "" "" []
+
+            """)
     }
 
     @Test("fenced body preserves a trailing blank line")
-    func fencedTrailingBlank() throws {
+    func fencedTrailingBlank() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
         // Fenced code keeps trailing blanks (unlike indented).
-        let r = try firstBlock(\.isCodeBlock, in: "```\ncode\n\n```\n")
-        #expect(r.literal == "code\n\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("```\ncode\n\n```\n") == """
+            document
+              code_block "" "code\\n\\n" ["code", "\\n", "\\n"]
+
+            """)
     }
 
     @Test("fenced body preserves interior blank lines")
-    func fencedInteriorBlanks() throws {
+    func fencedInteriorBlanks() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "```\na\n\n\nb\n```\n")
-        #expect(r.literal == "a\n\n\nb\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("```\na\n\n\nb\n```\n") == """
+            document
+              code_block "" "a\\n\\n\\nb\\n" ["a", "\\n", "\\n", "\\n", "b", "\\n"]
+
+            """)
     }
 
     // MARK: - Indented code
 
-    @Test("indented multi-line body is multi-segment and round-trips")
-    func indentedMultiLine() throws {
+    @Test("indented multi-line body is one segment per line and line ending")
+    func indentedMultiLine() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "    line one\n    line two\n    line three\n")
-        #expect(r.literal == "line one\nline two\nline three\n")
-        #expect(r.segmentsJoined == r.literal)
-        #expect(r.segmentCount > 1)
+        #expect(TreeDump.dumpSegments("    line one\n    line two\n    line three\n") == """
+            document
+              code_block "" "line one\\nline two\\nline three\\n" ["line one", "\\n", "line two", "\\n", "line three", "\\n"]
+
+            """)
     }
 
     @Test("indented code strips trailing blank lines")
-    func indentedStripsTrailingBlanks() throws {
+    func indentedStripsTrailingBlanks() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
         // The blank lines after the indented line must be stripped (CommonMark §4.4).
-        let r = try firstBlock(\.isCodeBlock, in: "    code\n\n\nmore text\n")
-        #expect(r.literal == "code\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("    code\n\n\nmore text\n") == """
+            document
+              code_block "" "code\\n" ["code", "\\n"]
+              paragraph
+                text "more text" ["more text"]
+
+            """)
     }
 
     @Test("indented code keeps interior blank lines but strips trailing")
-    func indentedInteriorVsTrailing() throws {
+    func indentedInteriorVsTrailing() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "    a\n\n    b\n\n\nparagraph\n")
-        #expect(r.literal == "a\n\nb\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("    a\n\n    b\n\n\nparagraph\n") == """
+            document
+              code_block "" "a\\n\\nb\\n" ["a", "\\n", "\\n", "b", "\\n"]
+              paragraph
+                text "paragraph" ["paragraph"]
+
+            """)
     }
 
-    // MARK: - Tab-expanded lines (force an arena-copy segment)
+    // MARK: - Tab-expanded lines
 
-    @Test("tab-indented code body round-trips (forces non-source segment)")
-    func tabIndentedCode() throws {
+    @Test("tab-indented code body")
+    func tabIndentedCode() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        // A tab in the indentation triggers per-line tab expansion, so the body line does not map to source and is copied into the arena as an `inSource: false` segment. The literal must still be correct and the segment join must still equal it.
-        let r = try firstBlock(\.isCodeBlock, in: "\tcode line one\n\tcode line two\n")
-        #expect(r.literal == "code line one\ncode line two\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("\tcode line one\n\tcode line two\n") == """
+            document
+              code_block "" "code line one\\ncode line two\\n" ["code line one", "\\n", "code line two", "\\n"]
+
+            """)
+    }
+
+    @Test("content tab beyond the code indent is preserved literally")
+    func tabPreservedBeyondCodeIndent() {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
+        #expect(TreeDump.dumpSegments("\t\tfoo\n") == """
+            document
+              code_block "" "\\tfoo\\n" ["\\tfoo", "\\n"]
+
+            """)
+    }
+
+    @Test("bullet-like content and its trailing tab stay literal in indented code")
+    func tabAfterBulletContent() {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
+        #expect(TreeDump.dumpSegments("\t-\t\n") == """
+            document
+              code_block "" "-\\t\\n" ["-\\t", "\\n"]
+
+            """)
+    }
+
+    @Test("content tab is preserved on an indented-code continuation line")
+    func tabPreservedOnContinuation() {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
+        #expect(TreeDump.dumpSegments("\tfoo\n\t\tbar\n") == """
+            document
+              code_block "" "foo\\n\\tbar\\n" ["foo", "\\n", "\\tbar", "\\n"]
+
+            """)
+    }
+
+    @Test("a tab split by a block quote marker becomes its remaining columns as spaces")
+    func tabSplitByContainerIndent() {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
+        // The block quote marker takes `>` and one column of the first tab (Tabs). Of the six columns of indentation
+        // left, four make the line indented code and two are content spaces.
+        #expect(TreeDump.dumpSegments(">\t\tfoo\n") == """
+            document
+              block_quote
+                code_block "" "  foo\\n" ["  ", "foo", "\\n"]
+
+            """)
     }
 
     // MARK: - CRLF
 
-    @Test("CRLF fenced code normalizes line endings and round-trips")
-    func crlfFenced() throws {
+    @Test("CRLF fenced code normalizes line endings")
+    func crlfFenced() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock(\.isCodeBlock, in: "```\r\nx\r\ny\r\n```\r\n")
-        #expect(r.literal == "x\ny\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("```\r\nx\r\ny\r\n```\r\n") == """
+            document
+              code_block "" "x\\ny\\n" ["x", "\\n", "y", "\\n"]
+
+            """)
     }
 
     // MARK: - HTML blocks
 
-    @Test("multi-line HTML block is multi-segment and round-trips")
-    func htmlMultiLine() throws {
+    @Test("multi-line HTML block is one segment per line and line ending")
+    func htmlMultiLine() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock({ $0 == .htmlBlock }, in: "<div>\n  <p>hi</p>\n</div>\n")
-        #expect(r.literal == "<div>\n  <p>hi</p>\n</div>\n")
-        #expect(r.segmentsJoined == r.literal)
-        #expect(r.segmentCount > 1)
+        #expect(TreeDump.dumpSegments("<div>\n  <p>hi</p>\n</div>\n") == """
+            document
+              html_block "<div>\\n  <p>hi</p>\\n</div>\\n" ["<div>", "\\n", "  <p>hi</p>", "\\n", "</div>", "\\n"]
+
+            """)
     }
 
-    @Test("single-line HTML block round-trips")
-    func htmlSingleLine() throws {
+    @Test("HTML block preserves a content tab on a continuation line")
+    func tabHTMLContinuation() {
         guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
-        let r = try firstBlock({ $0 == .htmlBlock }, in: "<!-- comment -->\n")
-        #expect(r.literal == "<!-- comment -->\n")
-        #expect(r.segmentsJoined == r.literal)
+        #expect(TreeDump.dumpSegments("<div>\n\tfoo\n") == """
+            document
+              html_block "<div>\\n\\tfoo\\n" ["<div>", "\\n", "\\tfoo", "\\n"]
+
+            """)
+    }
+
+    @Test("single-line HTML block")
+    func htmlSingleLine() {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *) else { return }
+        #expect(TreeDump.dumpSegments("<!-- comment -->\n") == """
+            document
+              html_block "<!-- comment -->\\n" ["<!-- comment -->", "\\n"]
+
+            """)
     }
 }
-

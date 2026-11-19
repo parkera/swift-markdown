@@ -1,0 +1,128 @@
+/*
+ This source file is part of the Swift.org open source project
+
+ Copyright (c) 2026 Apple Inc. and the Swift project authors
+ Licensed under Apache License v2.0 with Runtime Library Exception
+
+ See https://swift.org/LICENSE.txt for license information
+ See https://swift.org/CONTRIBUTORS.txt for Swift project authors
+*/
+
+import Testing
+import CommonMark
+
+// A definition is a block of its item, so a blank line between it and another block of the item makes the list
+// loose (Lists).
+@Suite("List looseness with a definition as an item's block")
+struct ListLoosenessDefinitionBlockTests {
+
+    static let cases: [(markdown: String, tight: [Bool])] = [
+        ("- b\n\n  [a]:j\n", [false]),
+        ("- b\n\n  [a]:j\n<!--\n", [false]),
+        ("- b\n\n  [a]:j\n<div>\n", [false]),
+        ("- b\n\n  [a]:j\n# h\n", [false]),
+        ("- b\n\n  [a]:j\n> q\n", [false]),
+        ("- b\n\n  [a]:j\n```\n", [false]),
+        ("- b\n\n  [a]:j\n***\n", [false]),
+        ("- b\n\n  [a]:j\n1. c\n", [false, true]),
+        ("- b\n\n  [z]:q\n  [a]:j\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n<!--\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n<div>\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n# h\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n> q\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n```\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n***\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]:j\n1. c\n", [false, true]),
+        ("1. b\n\n   [a]:j\n", [false]),
+        ("1. b\n\n   [a]:j\n<!--\n", [false]),
+        ("1. b\n\n   [a]:j\n<div>\n", [false]),
+        ("1. b\n\n   [a]:j\n# h\n", [false]),
+        ("1. b\n\n   [a]:j\n> q\n", [false]),
+        ("1. b\n\n   [a]:j\n```\n", [false]),
+        ("1. b\n\n   [a]:j\n***\n", [false]),
+        ("1. b\n\n   [a]:j\n- c\n", [false, true]),
+        ("- b\n\n  [a]: /u \"t\"\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n<!--\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n<div>\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n# h\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n> q\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n```\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n***\n", [false]),
+        ("- b\n\n  [a]: /u \"t\"\n1. c\n", [false, true]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n<!--\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n<div>\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n# h\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n> q\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n```\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n***\n", [false]),
+        ("- b\n\n  [z]:q\n  [a]: /u \"t\"\n1. c\n", [false, true]),
+        ("1. b\n\n   [a]: /u \"t\"\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n<!--\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n<div>\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n# h\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n> q\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n```\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n***\n", [false]),
+        ("1. b\n\n   [a]: /u \"t\"\n- c\n", [false, true]),
+        ("- b\n\n  ^[a]: k: v\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n<!--\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n<div>\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n# h\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n> q\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n```\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n***\n", [false]),
+        ("- b\n\n  ^[a]: k: v\n1. c\n", [false, true]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n<!--\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n<div>\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n# h\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n> q\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n```\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n***\n", [false]),
+        ("- b\n\n  [z]:q\n  ^[a]: k: v\n1. c\n", [false, true]),
+        ("1. b\n\n   ^[a]: k: v\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n<!--\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n<div>\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n# h\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n> q\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n```\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n***\n", [false]),
+        ("1. b\n\n   ^[a]: k: v\n- c\n", [false, true]),
+        ("- b\n\n  [a]:j\n---\n", [false]),
+        ("- b\n\n  [a]:j\n~~~\n", [false]),
+        ("- b\n\n  [a]:j\n<a>\n", [false]),
+        ("- b\n\n  [a]:j\n+ c\n", [false, true]),
+        ("1. b\n\n   [a]:j\n2) c\n", [false, true]),
+        ("- b\n\n  [a]:j\n[^c]: x\n", [false]),
+        ("-     code\n\n  [a]:j\n# h\n", [false]),
+        ("- > q\n\n  [a]:j\n# h\n", [false]),
+        ("- <div>\n\n  [a]:j\n# h\n", [false]),
+        ("- # h\n\n  [a]:j\n# h\n", [false]),
+        ("- ```\n  x\n  ```\n\n  [a]:j\n# h\n", [false]),
+        ("- [^f]: y\n\n  [a]:j\n# h\n", [false]),
+        ("- - x\n\n  [a]:j\n# h\n", [false, true]),
+        ("> - b\n>\n>   [a]:j\n> # h\n", [false]),
+        ("- - b\n\n    [a]:j\n  # h\n", [true, false]),
+        ("> - b\n>\n>   [a]:j\n# h\n", [false]),
+        ("- - b\n\n    [a]:j\n# h\n", [true, false]),
+        ("- b\n\n  [a]:j\n\n# h\n", [false]),
+        ("- ***\n\n  [a]:j\n# h\n", [false]),
+        ("- [r]: /u\n\n  b\n", [false]),
+        ("- a\n- [r]: /u\n\n  b\n", [false]),
+        ("- ^[r]: k: v\n\n  b\n", [false]),
+        ("- a\n- ^[r]: k: v\n\n  b\n", [false]),
+        ("- [r]: /u\n\n  [s]: /v\n", [false]),
+        ("- [r]: /u\n- b\n", [true]),
+        ("- [r]: /u\n  [s]: /v\n- b\n", [true]),
+        ("- [r]: /u\n  # h\n- b\n", [true]),
+        ("- [r]: /u\n  ***\n- b\n", [true]),
+        ("- [r]: /u\n  > q\n- b\n", [true])
+    ]
+
+    @Test("tightness", arguments: cases)
+    func tightness(_ testCase: (markdown: String, tight: [Bool])) {
+        let options: MarkdownDocument.ParseOptions = [.footnotes, .tables, .strikethrough, .tasklist, .attributes]
+        #expect(listTightness(testCase.markdown, options: options) == testCase.tight, "\(testCase.markdown.debugDescription)")
+    }
+}

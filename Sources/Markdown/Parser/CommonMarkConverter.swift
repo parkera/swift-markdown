@@ -13,34 +13,46 @@ import Foundation
 
 /// Parses markup source and returns a `Markdown.Document` representing the parsed source.
 ///
-/// This drives the pure-Swift cmark port (`CommonMark`): it parses with the same option set the C
-/// path used, then recursively converts the borrowed, non-copyable `MarkdownNode` tree into an owned
-/// `RawMarkup` tree. All traversal happens inside the parsed document's source-borrow scope; only
-/// fully-owned `RawMarkup` (with `String`s copied out) escapes.
+/// This drives the pure-Swift `CommonMark` parser: it parses, then converts the borrowed,
+/// non-copyable `MarkdownNode` tree into an owned `RawMarkup` tree. All traversal happens inside
+/// the parsed document's source-borrow scope; only fully-owned `RawMarkup` (with `String`s copied
+/// out) escapes.
 struct MarkupParser {
 
+    private static let shippingLimits: MarkdownDocument.ParseLimits = {
+        var limits = MarkdownDocument.ParseLimits()
+        limits.maxLinkLabelCharacters = .max
+        limits.maxLinkLabelBytes = 1000
+        limits.maxFootnoteLabelCharacters = .max
+        limits.maxFootnoteLabelBytes = 1000
+        limits.maxDecimalCharacterReferenceDigits = 8
+        limits.maxHexadecimalCharacterReferenceDigits = 8
+        limits.maxLinkDestinationParenthesisNesting = 32
+        limits.maxAttributeParenthesisNesting = 32
+        limits.maxCodeSpanOpeningBackticks = 80
+        limits.maxContainersOpenedOnLineBeforeListMarker = 98
+        limits.fenceLengthClampForClosing = 255
+        limits.strikethroughTildeRunChunk = 100
+        limits.referenceExpansionBudget = 100_000
+        limits.maxTableRowCells = 65_534
+        limits.maxTableAutocompletedCells = 524_288
+        return limits
+    }()
+
     static func parseString(_ string: String, source: URL?, options: ParseOptions) -> Document {
-        // Mirror the option set the old C path always used: tables + strikethrough + tasklist
-        // extensions and table spans, smart punctuation unless disabled, source positions unless
-        // disabled. (Footnotes and GFM autolinks were never enabled here.)
-        var cmOptions: MarkdownDocument.ParseOptions = [.tables, .strikethrough, .tasklist, .tableSpans]
+        // No footnotes: `Markup` has no footnote node.
+        var cmOptions: MarkdownDocument.ParseOptions = [.tables, .strikethrough, .tasklist, .tableSpans, .attributes]
         if !options.contains(.disableSmartOpts) {
             cmOptions.insert(.smart)
         }
-        if !options.contains(.disableSourcePosOpts) {
-            cmOptions.insert(.sourcePosition)
-        }
+        // `.disableSourcePosOpts` concerns a rendered `data-sourcepos` attribute, which a `Document`
+        // never has, so ranges are always recorded.
+        cmOptions.insert(.sourcePosition)
 
-        let raw: RawMarkup
-        do {
-            // cmark-swift borrows the source for the document's lifetime, so conversion happens inside
-            // the nonescaping `withParsedDocument` closure; only the fully-owned `RawMarkup` tree escapes.
-            raw = try MarkdownDocument.withParsedDocument(string, options: cmOptions) { document in
-                convert(document.root, source: source, options: options)
-            }
-        } catch {
-            // The only error is an internal parsing/recursion limit; produce an empty document.
-            raw = .document(parsedRange: nil, [])
+        // cmark-swift borrows the source for the document's lifetime, so conversion happens inside
+        // the nonescaping `withParsedDocument` closure; only the fully-owned `RawMarkup` tree escapes.
+        let raw = MarkdownDocument.withParsedDocument(string, options: cmOptions, limits: shippingLimits) { document in
+            convert(document.root, source: source, options: options)
         }
 
         let data = _MarkupData(AbsoluteRawMarkup(markup: raw, metadata: MarkupMetadata(id: .newRoot(), indexInParent: 0)))
@@ -52,9 +64,8 @@ struct MarkupParser {
     /// Map a `MarkdownNode`'s source range to swift-markdown's `SourceRange`.
     ///
     /// cmark-swift already reports 1-based lines, 1-based UTF-8 **byte** columns, and an `upperBound`
-    /// positioned just past the node's last byte — i.e. exactly the adjusted end the old converter
-    /// produced via `endColumn + 1`. Inline code-span ranges likewise already span their backticks. So
-    /// this is a straight pass-through; the only thing added is the source `URL`.
+    /// positioned just past the node's last byte. Inline code-span ranges likewise already span their
+    /// backticks. So this is a straight pass-through; the only thing added is the source `URL`.
     private static func range(_ node: borrowing MarkdownNode, source: URL?) -> SourceRange? {
         guard let r = node.sourceRange else { return nil }
         let start = SourceLocation(line: r.lowerBound.line, column: r.lowerBound.column, source: source)
@@ -122,9 +133,7 @@ struct MarkupParser {
             // No more descent: build this node, then advance to a sibling or close ancestors.
             while true {
                 let children = accStack.removeLast()
-                let raw = isTable(node.kind)
-                    ? convertTable(node, parsedRange: range(node, source: source), source: source, options: options)
-                    : build(node, children: children, source: source, options: options)
+                let raw = build(node, children: children, source: source, options: options)
 
                 if accStack.isEmpty {
                     return raw   // closed the root
@@ -181,8 +190,6 @@ struct MarkupParser {
             return .codeBlock(parsedRange: parsedRange, code: literal(node), language: codeBlockLanguage(node))
         case .htmlBlock:
             return .htmlBlock(parsedRange: parsedRange, html: literal(node))
-        case .customBlock:
-            return .customBlock(parsedRange: parsedRange, children)
         case .paragraph:
             return .paragraph(parsedRange: parsedRange, children)
         case .heading(let level):
@@ -213,8 +220,6 @@ struct MarkupParser {
             return .inlineCode(parsedRange: parsedRange, code: code)
         case .htmlInline:
             return .inlineHTML(parsedRange: parsedRange, html: literal(node))
-        case .customInline:
-            return .customInline(parsedRange: parsedRange, text: literal(node))
         case .emphasis:
             return .emphasis(parsedRange: parsedRange, children)
         case .strong:
@@ -229,10 +234,9 @@ struct MarkupParser {
             return .strikethrough(parsedRange: parsedRange, children)
         case .attribute:
             return .inlineAttributes(attributes: attributeString(node), parsedRange: parsedRange, children)
-
         // Not produced by the option set used here (footnotes are never enabled).
         case .footnoteReference, .footnoteDefinition:
-            fatalError("footnote nodes are not expected without footnote parsing enabled")
+            fatalError("the parse options never enable footnotes, so no footnote node is produced")
         @unknown default:
             fatalError("unhandled CommonMark node kind")
         }
@@ -245,8 +249,8 @@ struct MarkupParser {
         var header: RawMarkup?
         var bodyRows: [RawMarkup] = []
         var columnAlignments: [Table.ColumnAlignment?] = []
-        // The body has no cmark node of its own, so its range is synthesized: from the first body row's
-        // start to the table's end (matching cmark/swift-markdown), or nil when there are no body rows.
+        // The body has no node of its own, so its range is synthesized: from the first body row's
+        // start to the table's end, or nil when there are no body rows.
         var firstBodyRowStart: SourceLocation?
 
         node.children.forEach { row in

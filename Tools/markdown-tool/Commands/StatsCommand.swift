@@ -25,8 +25,8 @@ extension MarkdownCommand {
             without printing or rendering the whole thing.
 
             Given several files, reports the combined totals and the per-file averages \
-            instead of the detailed per-node breakdown. Files that cannot be read or \
-            parsed are skipped and listed at the end.
+            instead of the detailed per-node breakdown. Files that cannot be read are \
+            skipped and listed at the end.
             """
         )
 
@@ -40,7 +40,7 @@ extension MarkdownCommand {
         var gfm = true
 
         func run() throws {
-            var options: MarkdownDocument.ParseOptions = []
+            var options: MarkdownDocument.ParseOptions = [.attributes]
             if gfm {
                 options.formUnion([.tables, .strikethrough, .gfmAutolink, .tasklist, .footnotes])
             }
@@ -52,7 +52,7 @@ extension MarkdownCommand {
                 let path = inputPaths[0]
                 let content = try readContent(of: path)
                 let collector = StatsCollector()
-                try MarkdownDocument.withParsedDocument(content, options: options) { document in
+                MarkdownDocument.withParsedDocument(content, options: options) { document in
                     walk(document.root, depth: 0, into: collector)
                     printReport(name: name(of: path), source: content, document: document, options: options, collector: collector)
                 }
@@ -67,7 +67,7 @@ extension MarkdownCommand {
                 do {
                     let content = try readContent(of: path)
                     let collector = StatsCollector()
-                    let stats = try MarkdownDocument.withParsedDocument(content, options: options) { document -> FileStats in
+                    let stats = MarkdownDocument.withParsedDocument(content, options: options) { document -> FileStats in
                         walk(document.root, depth: 0, into: collector)
                         return FileStats(
                             collector: collector,
@@ -384,7 +384,7 @@ private func printFailures(_ failures: [(name: String, message: String)]) {
     print("")
     print("Skipped \(failures.count.formatted()) file(s):")
     for failure in failures {
-        let detail = failure.message.isEmpty ? "could not be parsed" : failure.message
+        let detail = failure.message.isEmpty ? "could not be read" : failure.message
         print("  \(failure.name): \(detail)")
     }
 }
@@ -477,6 +477,7 @@ private func describe(_ options: MarkdownDocument.ParseOptions) -> String {
     if options.contains(.gfmAutolink) { names.append("autolinks") }
     if options.contains(.tasklist) { names.append("tasklist") }
     if options.contains(.footnotes) { names.append("footnotes") }
+    if options.contains(.attributes) { names.append("attributes") }
     return names.isEmpty ? "(none)" : names.joined(separator: ", ")
 }
 
@@ -489,7 +490,6 @@ private func displayName(_ kind: MarkdownNode.Kind) -> String {
     case .item: return "item"
     case .codeBlock: return "codeBlock"
     case .htmlBlock: return "htmlBlock"
-    case .customBlock: return "customBlock"
     case .paragraph: return "paragraph"
     case .heading: return "heading"
     case .thematicBreak: return "thematicBreak"
@@ -502,7 +502,6 @@ private func displayName(_ kind: MarkdownNode.Kind) -> String {
     case .lineBreak: return "lineBreak"
     case .codeInline: return "code"
     case .htmlInline: return "htmlInline"
-    case .customInline: return "customInline"
     case .emphasis: return "emphasis"
     case .strong: return "strong"
     case .link: return "link"
@@ -510,5 +509,6 @@ private func displayName(_ kind: MarkdownNode.Kind) -> String {
     case .footnoteReference: return "footnoteReference"
     case .strikethrough: return "strikethrough"
     case .attribute: return "attribute"
+    @unknown default: return "unknown"
     }
 }

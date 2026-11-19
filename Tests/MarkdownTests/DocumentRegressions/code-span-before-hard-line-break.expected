@@ -1,0 +1,5 @@
+Document @1:1-2:2
+└─ Paragraph @1:1-2:2
+   ├─ InlineCode @1:1-1:4 `c`
+   ├─ LineBreak
+   └─ Text @2:1-2:2 "y"
